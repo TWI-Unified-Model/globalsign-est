@@ -28,27 +28,46 @@ import (
 	"github.com/globalsign/est/internal/tacra"
 )
 
-// config contains the EST server configuration. The server runs with the mock
-// CA of this fork (mock_ca, attest; transient when absent); or, with a tacra
-// section, with the TACRA backend that forwards to deployed verifiers and RATS Relying Parties
-// (internal/tacra; estserver.json.example); or, with a credential_acquisition
-// section, with the backend that hosts the CAS Server Plug-in of TACRA
-// (internal/cas): one of the three, never two. A configuration is decoded
-// strictly: an unknown field is an error.
+// config contains the EST server configuration. The server runs with one of
+// three backends, never two. Without a tacra or a credential_acquisition
+// section it runs with the mock CA, the CA of the sample server of the
+// original project, for testing and development: mock_ca names its
+// certificates and key, the CA is transient without it, and attest adds the
+// mock attest operations. With a tacra section it runs with the TACRA backend
+// that forwards to deployed verifiers and RATS Relying Parties
+// (internal/tacra; estserver.json.example). With a credential_acquisition
+// section it runs with the backend that hosts the CAS Server Plug-in of TACRA
+// (internal/cas). With either section the server does not create the mock CA.
+// A configuration is decoded strictly: an unknown field is an error.
 type config struct {
-	MockCA       *mockCAConfig `json:"mock_ca,omitempty"`
-	TLS          *tlsConfig    `json:"tls,omitempty"`
-	AllowedHosts []string      `json:"allowed_hosts,omitempty"`
-	Attest       *attestConfig `json:"attest,omitempty"`
-	Tacra        *tacra.Config `json:"tacra,omitempty"` // the deployed verifiers and RATS Relying Parties, instead of the mock
-	// CredentialAcquisition makes the server host the CAS Server Plug-in of TACRA: it appraises, has the Credential
+	MockCA              *mockCAConfig `json:"mock_ca,omitempty"`
+	TLS                 *tlsConfig    `json:"tls,omitempty"`
+	AllowedHosts        []string      `json:"allowed_hosts,omitempty"`
+	Attest              *attestConfig `json:"attest,omitempty"`
+	Tacra               *tacra.Config `json:"tacra,omitempty"` // the deployed verifiers and RATS Relying Parties, instead of the mock
+	HealthCheckPassword string        `json:"healthcheck_password"`
+	RateLimit           int           `json:"rate_limit"`
+	Timeout             int           `json:"timeout"`
+	Logfile             string        `json:"log_file"`
+	WireLog             string        `json:"wire_log,omitempty"` // every attest-* exchange, as it crossed the wire
+	// With CredentialAcquisition the server hosts the CAS Server Plug-in of TACRA: it appraises, has the Credential
 	// Authority certify and seals the credentials of the Secret Vault itself, instead of the mock or of forwarding.
 	CredentialAcquisition *cas.Config `json:"credential_acquisition,omitempty"`
-	HealthCheckPassword   string      `json:"healthcheck_password"`
-	RateLimit             int         `json:"rate_limit"`
-	Timeout               int         `json:"timeout"`
-	Logfile               string      `json:"log_file"`
-	WireLog               string      `json:"wire_log,omitempty"` // every attest-* exchange, as it crossed the wire
+}
+
+// mockCA returns the mock CA that the server runs with: the one that mock_ca
+// names, or a transient one. It returns nil for a configuration with a tacra
+// or a credential_acquisition section: that server does not create the mock
+// CA.
+func (c *config) mockCA() (*mockca.MockCA, error) {
+	switch {
+	case c.Tacra != nil || c.CredentialAcquisition != nil:
+		return nil, nil
+	case c.MockCA != nil:
+		return mockca.NewFromFiles(c.MockCA.Certs, c.MockCA.Key)
+	default:
+		return mockca.NewTransient()
+	}
 }
 
 // attestConfig contains the attested credential acquisition configuration.
@@ -83,9 +102,10 @@ func configFromFile(filename string) (*config, error) {
 }
 
 // parseConfig decodes a configuration strictly: an unknown field, or anything
-// after the configuration object, is an error. With a tacra section the
-// server's own TLS certificates are required, and the mock CA's sections are
-// refused: the server runs one backend or the other.
+// after the configuration object, is an error. With a tacra or a
+// credential_acquisition section the TLS certificates of the server are
+// required, and the sections of the mock CA are refused: the server runs one
+// backend.
 func parseConfig(data []byte) (*config, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()

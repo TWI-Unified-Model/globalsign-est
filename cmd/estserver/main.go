@@ -108,18 +108,13 @@ func main() {
 	}
 
 	// Create mock CA. If no mock CA was specified in the configuration file,
-	// create a transient one.
-	var ca *mockca.MockCA
-	if cfg.MockCA != nil {
-		ca, err = mockca.NewFromFiles(cfg.MockCA.Certs, cfg.MockCA.Key)
-		if err != nil {
-			log.Fatalf("failed to create mock CA: %v", err)
-		}
-	} else {
-		ca, err = mockca.NewTransient()
-		if err != nil {
-			log.Fatalf("failed to create mock CA: %v", err)
-		}
+	// create a transient one. The mock CA is for testing and development: a
+	// server that hosts the CAS Server Plug-in (credential_acquisition), or
+	// that forwards to deployed Verifiers and RATS Relying Parties (tacra),
+	// does not create it, and ca is nil.
+	ca, err := cfg.mockCA()
+	if err != nil {
+		log.Fatalf("failed to create mock CA: %v", err)
 	}
 
 	// Create logger. If no log file was specified, log to standard error.
@@ -151,7 +146,8 @@ func main() {
 	// specified in the configuration file, use it. Otherwise, generate a
 	// transient server key and enroll for a server certificate with the
 	// mock CA, and use the CA certificates as the client CA certificates
-	// also.
+	// also. A server without the mock CA always has a TLS configuration:
+	// parseConfig requires it with credential_acquisition and with tacra.
 	var listenAddr = defaultListenAddr
 	var serverKey interface{}
 	var serverCerts []*x509.Certificate
@@ -264,9 +260,11 @@ func main() {
 		return nil
 	}
 
-	// Wrap the mock CA with mock attested credential acquisition support, or
-	// use the backend that forwards to a deployed Verifier and RATS Relying Parties.
-	var serverCA est.CA = ca
+	// Use the backend that hosts the CAS Server Plug-in, or the backend that
+	// forwards to a deployed Verifier and RATS Relying Parties; otherwise the
+	// mock CA, wrapped with mock attested credential acquisition support when
+	// the configuration has an attest section.
+	var serverCA est.CA
 	if cfg.CredentialAcquisition != nil {
 		backend, err := cas.New(cfg.CredentialAcquisition, logrus.StandardLogger())
 		if err != nil {
@@ -285,6 +283,8 @@ func main() {
 			log.Fatalf("failed to load attestation trust anchor: %v", err)
 		}
 		serverCA = mockca.NewAttested(ca, cfg.Attest.Targets, trustedProviderKey)
+	} else {
+		serverCA = ca
 	}
 
 	// Create server mux.
