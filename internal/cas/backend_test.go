@@ -31,7 +31,7 @@ func TestRefusal(t *testing.T) {
 		{"a request that is not well formed", status.Error(codes.InvalidArgument, "CSR must be specified"), http.StatusBadRequest, "CSR must be specified"},
 		{"a Target or a Freshness Handle that is not known", status.Error(codes.NotFound, "unknown Freshness Handle"), http.StatusNotFound, "unknown Freshness Handle"},
 		{"a refusal of policy or of attestation", status.Error(codes.PermissionDenied, "remote attestation failed"), http.StatusForbidden, "remote attestation failed"},
-		{"a Credential Type that the Target does not serve", status.Error(codes.Unimplemented, "not served"), http.StatusUnprocessableEntity, "not served"},
+		{"a Credential Type that is not supported for the Target", status.Error(codes.Unimplemented, "not supported"), http.StatusUnprocessableEntity, "not supported"},
 		{"too many requests", status.Error(codes.ResourceExhausted, "slow down"), http.StatusTooManyRequests, "slow down"},
 		{"a Verifier that does not answer", status.Error(codes.Unavailable, "the Verifier is unavailable"), http.StatusServiceUnavailable, "the Verifier is unavailable"},
 		{"any other status of the plug-in", status.Error(codes.Internal, "encoding the container"), http.StatusInternalServerError, "encoding the container"},

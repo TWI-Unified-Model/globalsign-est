@@ -240,6 +240,25 @@ func TestGRPCError(t *testing.T) {
 }
 
 // Every Freshness Kind of EST has one Freshness Kind of CAAPI, and back.
+// An answer of attest-initiate that names a mechanism outside the profile is refused, with the mechanism that came
+// and the two that are allowed.
+func TestInitiationMechanism(t *testing.T) {
+	_, err := initiation(&est.AttestationInitiateResponse{FreshnessKind: est.FreshnessPresentNonce, Mechanism: "renew"})
+	if status.Code(err) != codes.Unavailable ||
+		!strings.Contains(err.Error(), `the EST server answered the mechanism "renew"; the allowed mechanisms are enroll and retrieve`) {
+		t.Errorf("a mechanism outside the profile: got %v", err)
+	}
+	for mechanism, mode := range map[string]caapiv1.CredentialAcquisitionMode{
+		est.MechanismEnroll:   caapiv1.CredentialAcquisitionMode_ACQUISITION_ENROLL,
+		est.MechanismRetrieve: caapiv1.CredentialAcquisitionMode_ACQUISITION_RETRIEVE,
+	} {
+		out, err := initiation(&est.AttestationInitiateResponse{FreshnessKind: est.FreshnessPresentNonce, Mechanism: mechanism})
+		if err != nil || out.GetMode() != mode {
+			t.Errorf("the mechanism %s: got the mode %v and %v", mechanism, out.GetMode(), err)
+		}
+	}
+}
+
 func TestFreshnessKinds(t *testing.T) {
 	if len(freshnessKinds) != len(caapiv1.FreshnessKind_name)-1 {
 		t.Fatalf("%d Freshness Kinds of EST for %d of CAAPI", len(freshnessKinds), len(caapiv1.FreshnessKind_name)-1)

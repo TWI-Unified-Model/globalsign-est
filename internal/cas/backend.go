@@ -1,9 +1,3 @@
-// Package cas is an EST server backend that hosts the CAS Server Plug-in of TACRA
-// (github.com/TWI-Unified-Model/tacra/casserver). The EST server is then the Credential Acquisition System Server
-// and the RATS Relying Party at once: it issues the Freshness Handle, sends the Evidence to a Verifier, verifies the
-// Attestation Results and the binding of the key to the Evidence, has the configured Credential Authority certify
-// the key of an Enrollment, and reads and seals the credential of a Retrieval. The EST resources attest-initiate,
-// attest-enroll and attest-retrieve carry the three calls; the plug-in decides.
 package cas
 
 import (
@@ -37,7 +31,7 @@ type Backend struct {
 	cacerts  []*x509.Certificate
 }
 
-// New builds the backend from its configuration. The plug-in refuses a configuration that it cannot serve.
+// New builds the backend from its configuration. The plug-in refuses a configuration that it does not support.
 func New(cfg *Config, log logrus.FieldLogger) (*Backend, error) {
 	if cfg.CredentialAuthority == nil {
 		for name, target := range cfg.Target {
@@ -95,7 +89,7 @@ func refusal(err error) error {
 	case codes.PermissionDenied:
 		code = http.StatusForbidden
 	case codes.Unimplemented:
-		code = http.StatusUnprocessableEntity // a Credential Type that the Target does not serve
+		code = http.StatusUnprocessableEntity // a Credential Type that is not supported for the Target
 	case codes.ResourceExhausted:
 		code = http.StatusTooManyRequests
 	case codes.Unavailable:

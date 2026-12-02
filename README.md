@@ -269,18 +269,19 @@ request is never answered by a classic operation; `/cacerts` answers when
 `ca_certs` is set. A refusal of the plug-in, a gRPC status, becomes the HTTP
 status of the profile with the same reason:
 
-| Refusal of the plug-in | HTTP status |
+| Refusal of the plug-in, with its gRPC number | HTTP status |
 |---|---|
-| `InvalidArgument` | 400 |
-| `NotFound` | 404 |
-| `PermissionDenied` | 403 |
-| `Unimplemented`: a Credential Type that the Target does not serve | 422 |
-| `ResourceExhausted` | 429 |
-| `Unavailable` | 503 |
+| `InvalidArgument` (3) | 400 |
+| `NotFound` (5) | 404 |
+| `PermissionDenied` (7) | 403 |
+| `ResourceExhausted` (8) | 429 |
+| `Unimplemented` (12): a Credential Type that is not supported for the Target | 422 |
+| `Unavailable` (14) | 503 |
 | any other | 500 |
 
-For the plug-in, Attestation Results that report another binding value are a
-failed Remote Attestation: the answer is 403, where the profile names 400.
+For the plug-in, Attestation Results whose nonce does not match the binding
+value are a failed Remote Attestation: the answer is 403, where the profile
+names 400.
 
 The tests of the backend (`internal/cas`) cover the refusals of a
 configuration and the mapping of the statuses. The demonstration in simulation
@@ -299,7 +300,7 @@ nothing and opens no container.
 |---|---|---|
 | `EST_CLIENT_LISTEN` | the address of the CAAPI service | `:9090` |
 | `EST_SERVER` | the host and port of the EST server | `localhost:8443` |
-| `EST_SERVER_CA` | the file of the certificate under which the EST server serves TLS, PEM | required |
+| `EST_SERVER_CA` | the file of the certificate under which the EST server serves TLS, PEM | none: required |
 
 Its tests run the three calls end to end against the mock backend. The image
 of the repository carries both commands, `estserver` and `estcasclient`.

@@ -1,14 +1,3 @@
-// Command estcasclient is the CAS Client of the EST binding of TACRA: it serves
-// the Credential Acquisition API (CAAPI) to the CAI beside it and carries each
-// call to the EST server as the attest-initiate, attest-enroll and
-// attest-retrieve resources of draft-novak-lamps-tacra-est. It is a conduit: it
-// holds no key of the Workload, appraises nothing and opens no container.
-//
-// Environment:
-//
-//	EST_CLIENT_LISTEN  address of the CAAPI service (default ":9090")
-//	EST_SERVER         host and port of the EST server (default "localhost:8443")
-//	EST_SERVER_CA      file of the certificate under which the EST server serves TLS, PEM
 package main
 
 import (
@@ -87,7 +76,7 @@ func grpcError(err error) error {
 	case http.StatusNotFound:
 		return status.Error(codes.NotFound, refusal.Error())
 	case http.StatusUnprocessableEntity:
-		// A Credential Type that the Target does not serve: gRPC defines
+		// A Credential Type that is not supported for the Target: gRPC defines
 		// Unimplemented as not supported in this service.
 		return status.Error(codes.Unimplemented, refusal.Error())
 	case http.StatusForbidden, http.StatusUnauthorized:
@@ -115,6 +104,12 @@ func (c *conduit) InitiateRemoteAttestation(ctx context.Context, in *caapiv1.Ini
 	if err != nil {
 		return nil, grpcError(err)
 	}
+	return initiation(answer)
+}
+
+// initiation is the answer of attest-initiate as CAAPI carries it. A mechanism
+// that is neither enroll nor retrieve is an answer outside the profile.
+func initiation(answer *est.AttestationInitiateResponse) (*caapiv1.InitiateCredentialAcquisitionResponse, error) {
 	out := &caapiv1.InitiateCredentialAcquisitionResponse{FreshnessKind: freshnessKinds[answer.FreshnessKind]}
 	if len(answer.Handle) > 0 {
 		out.FreshnessHandle = answer.Handle
@@ -134,6 +129,9 @@ func (c *conduit) InitiateRemoteAttestation(ctx context.Context, in *caapiv1.Ini
 		case slices.Contains(answer.AcceptableCEK, est.AcceptableCEKDHKEMP256):
 			out.EncryptionAlgorithm = caapiv1.EncryptionAlgorithm_ENCRYPTION_ALGORITHM_ECDH_P256.Enum()
 		}
+	default:
+		return nil, status.Errorf(codes.Unavailable, "the EST server answered the mechanism %q; the allowed mechanisms are %s and %s",
+			answer.Mechanism, est.MechanismEnroll, est.MechanismRetrieve)
 	}
 	return out, nil
 }
