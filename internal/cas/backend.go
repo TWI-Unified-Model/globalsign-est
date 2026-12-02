@@ -144,10 +144,9 @@ func (b *Backend) InitiateRemoteAttestation(ctx context.Context, target, credent
 		FreshnessKind:      string(res.FreshnessKind),
 		Handle:             res.Handle,
 		ExpiresIn:          int(res.ExpiresInSeconds),
-		MaxAge:             int(res.MaxAgeSeconds),
 		AcceptableEvidence: res.AcceptableEvidence,
-		AcceptableCSK:      res.AcceptableCSK,
-		AcceptableCEK:      res.AcceptableCEK,
+		AcceptableCSK:      res.AcceptableCSKAlgorithms,
+		AcceptableCEK:      res.AcceptableCEKSuites,
 		Mechanism:          string(res.Mode),
 	}, nil
 }

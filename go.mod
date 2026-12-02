@@ -3,7 +3,7 @@ module github.com/globalsign/est
 go 1.26.5
 
 require (
-	github.com/TWI-Unified-Model/tacra/casserver v0.0.0-20261125192050-4834579328ac
+	github.com/TWI-Unified-Model/tacra/casserver v0.0.0-20261202010017-2500b75a3fb7
 	github.com/TWI-Unified-Model/tacra/constants v0.0.0-20261112212256-c40a1def0f3a
 	github.com/TWI-Unified-Model/tacra/gen/go v0.0.0-20261125191539-051b664cc9a1
 	github.com/ThalesIgnite/crypto11 v1.2.1
@@ -24,7 +24,7 @@ require (
 )
 
 require (
-	github.com/TWI-Unified-Model/tacra/container v0.0.0-20261125191538-48a66e69f609 // indirect
+	github.com/TWI-Unified-Model/tacra/container v0.0.0-20261202005345-1c62486e34a9 // indirect
 	github.com/go-jose/go-jose/v4 v4.1.6 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/miekg/pkcs11 v1.0.3-0.20190429190417-a667d056470f // indirect
