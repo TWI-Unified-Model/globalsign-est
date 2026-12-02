@@ -20,7 +20,6 @@ import (
 // certificates that the cacerts resource answers with.
 type Config struct {
 	casserver.Config
-
 	// CACerts is the file holding the PEM chain of the Credential Authority, which /cacerts returns.
 	CACerts string `json:"ca_certs,omitempty"`
 }
@@ -80,7 +79,7 @@ func refusal(err error) error {
 	if !ok {
 		return fail(http.StatusInternalServerError, "%v", err)
 	}
-	code := http.StatusInternalServerError
+	var code int
 	switch st.Code() {
 	case codes.InvalidArgument:
 		code = http.StatusBadRequest
@@ -94,13 +93,15 @@ func refusal(err error) error {
 		code = http.StatusTooManyRequests
 	case codes.Unavailable:
 		code = http.StatusServiceUnavailable
+	default:
+		code = http.StatusInternalServerError
 	}
 	return fail(code, "%s", st.Message())
 }
 
 var errClassic = fail(http.StatusNotImplemented, "this EST server provisions credentials only through the attest-* resources")
 
-// The classic resources of EST are not offered: an attested request is never answered by a classic operation.
+// The classic EST resources are not offered: an attested request is never answered by a classic operation.
 
 func (b *Backend) CACerts(context.Context, string, *http.Request) ([]*x509.Certificate, error) {
 	if len(b.cacerts) == 0 {
@@ -180,16 +181,26 @@ func (b *Backend) EnrollCredential(ctx context.Context, req *est.AttestedEnrollm
 	if err != nil {
 		return nil, refusal(err)
 	}
+	return leaf(chain)
+}
+
+// leaf is the certificate of the key, the first of the chain that the
+// Credential Authority returned. An empty chain, or octets that are not a
+// certificate, are an error.
+func leaf(chain [][]byte) (*x509.Certificate, error) {
+	if len(chain) == 0 {
+		return nil, fail(http.StatusBadGateway, "the Credential Authority returned no certificate")
+	}
 	certificate, err := x509.ParseCertificate(chain[0])
 	if err != nil {
-		return nil, fail(http.StatusBadGateway, "the Credential Authority returned no certificate: %v", err)
+		return nil, fail(http.StatusBadGateway, "the Credential Authority returned octets that are not a certificate: %v", err)
 	}
 	return certificate, nil
 }
 
-// RetrieveCredential is not used: RetrieveCredentialRaw serves attest-retrieve.
+// RetrieveCredential is not used: attest-retrieve is answered by RetrieveCredentialRaw.
 func (b *Backend) RetrieveCredential(context.Context, *est.AttestedRetrievalRequest, string, *http.Request) (*est.EncryptedCredentialBundle, error) {
-	return nil, fail(http.StatusInternalServerError, "RetrieveCredentialRaw serves attest-retrieve")
+	return nil, fail(http.StatusInternalServerError, "attest-retrieve is answered by RetrieveCredentialRaw")
 }
 
 // RetrieveCredentialRaw is attest-retrieve: the plug-in appraises, reads the credential for the Target from the

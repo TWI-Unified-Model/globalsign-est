@@ -264,10 +264,11 @@ keys are:
   Authority, returned at `/cacerts`.
 
 The section does not mix with `tacra`, `mock_ca` or `attest`: the server runs
-one backend. The classic resources of EST are not offered, so that an attested
-request is never answered by a classic operation; `/cacerts` answers when
-`ca_certs` is set. A refusal of the plug-in, a gRPC status, becomes the HTTP
-status of the profile with the same reason:
+one backend, and with this section it does not create the mock CA, which is
+for testing and development. The classic EST resources are not offered, so
+that an attested request is never answered by a classic operation; `/cacerts`
+answers when `ca_certs` is set. A refusal of the plug-in, a gRPC status,
+becomes the HTTP status of the profile with the same reason:
 
 | Refusal of the plug-in, with its gRPC number | HTTP status |
 |---|---|
@@ -293,8 +294,19 @@ Veraison, step-ca and HashiCorp Vault.
 `cmd/estcasclient` is the CAS Client of the EST binding of TACRA. It serves
 the Credential Acquisition API (CAAPI) of TACRA to the CAI beside it, and
 carries each call to the EST server as `attest-initiate`, `attest-enroll` and
-`attest-retrieve`. It is a conduit: it holds no key of the Workload, appraises
-nothing and opens no container.
+`attest-retrieve`. It is a conduit: it does not hold any Workload keys, does
+not appraise any Evidence, and does not open any container.
+
+An initiation answers with one CSK algorithm or with one CEK suite: the first
+entry of the policy of the CAS Client that the EST server accepts. The policy
+allows `ecdsa-p256-sha256` for the CSK and, for the CEK, the hybrid suite of
+the hpke-base container first and the P-256 suite second. When the EST server
+does not accept any of them, the CAS Client answers the initiation with
+`FailedPrecondition` (9), and names what the EST server accepts and what the
+policy allows. The CAS Client answers with `Unavailable` (14) when the EST
+server names a mechanism that is not supported by TACRA or a Freshness Kind
+that is not defined by TACRA, and when the EST server answers
+`attest-retrieve` without a container.
 
 | Environment | Meaning | Default |
 |---|---|---|
