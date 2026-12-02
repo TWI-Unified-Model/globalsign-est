@@ -297,13 +297,13 @@ carries each call to the EST server as `attest-initiate`, `attest-enroll` and
 `attest-retrieve`. It is a conduit: it does not hold any Workload keys, does
 not appraise any Evidence, and does not open any container.
 
-An initiation answers with one CSK algorithm or with one CEK suite: the first
-entry of the policy of the CAS Client that the EST server accepts. The policy
-allows `ecdsa-p256-sha256` for the CSK and, for the CEK, the hybrid suite of
-the hpke-base container first and the P-256 suite second. When the EST server
-does not accept any of them, the CAS Client answers the initiation with
-`FailedPrecondition` (9), and names what the EST server accepts and what the
-policy allows. The CAS Client answers with `Unavailable` (14) when the EST
+An initiation answers with one CSK algorithm or with one CEK algorithm: the
+first entry of the policy of the CAS Client that the EST server accepts. The
+policy allows ECDSA P-256 for the CSK and, for the CEK, MLKEM768-P256, the
+hybrid KEM of the hpke-base container, first and ECDH P-256 second. When the
+EST server does not accept any of them, the CAS Client answers the initiation
+with `FailedPrecondition` (9), and names what the EST server accepts and what
+the policy allows. The CAS Client answers with `Unavailable` (14) when the EST
 server names a mechanism that is not supported by TACRA or a Freshness Kind
 that is not defined by TACRA, and when the EST server answers
 `attest-retrieve` without a container.

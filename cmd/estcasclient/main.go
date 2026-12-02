@@ -21,7 +21,7 @@ import (
 const bindingHash = "sha512"
 
 // conduit serves CAAPI over one EST server, with the policy for the CSK
-// algorithms and the CEK suites that it allows.
+// algorithms and the CEK algorithms that it allows.
 type conduit struct {
 	caapiv1.UnimplementedCredentialAcquisitionServiceServer
 	est    *est.Client
@@ -118,8 +118,8 @@ func (c *conduit) InitiateRemoteAttestation(ctx context.Context, in *caapiv1.Ini
 // initiation is the answer of attest-initiate as CAAPI carries it. Only Enroll
 // and Retrieve mechanisms are supported by TACRA. The answer is an error when
 // it names another mechanism, when it names a Freshness Kind that is not
-// defined by TACRA, or when it does not name any CSK algorithm or CEK suite
-// that the policy allows.
+// defined by TACRA, or when it does not name any CSK algorithm or CEK
+// algorithm that the policy allows.
 func (c *conduit) initiation(answer *est.AttestationInitiateResponse) (*caapiv1.InitiateCredentialAcquisitionResponse, error) {
 	kind, ok := freshnessKinds[answer.FreshnessKind]
 	if !ok {

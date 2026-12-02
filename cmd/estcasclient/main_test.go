@@ -151,12 +151,12 @@ func TestEnrollThroughCAAPI(t *testing.T) {
 	requireStatus(t, err, codes.InvalidArgument, "400 handle replay detected\n")
 }
 
-// Retrieve through CAAPI: Initiate names the CEK suite, and Retrieve returns the container as the EST server
-// answered it, which the CEK opens. The CEK of this test is a P-256 key, so the policy of its CAS Client allows the
-// P-256 suite alone, and Initiate names that suite although the EST server accepts the hybrid suite too.
+// Retrieve through CAAPI: Initiate names the CEK algorithm, and Retrieve returns the container as the EST server
+// answered it, which the CEK opens. The CEK of this test is a P-256 key, so the policy of its CAS Client allows ECDH
+// P-256 alone, and Initiate names that algorithm although the EST server accepts MLKEM768-P256 too.
 func TestRetrieveThroughCAAPI(t *testing.T) {
 	c, provider := testConduit(t)
-	c.policy = policy{cekSuites: []cekSuite{{name: est.AcceptableCEKDHKEMP256, caapi: caapiv1.EncryptionAlgorithm_ENCRYPTION_ALGORITHM_ECDH_P256}}}
+	c.policy = policy{cekAlgorithms: []cekAlgorithm{{name: est.AcceptableCEKDHKEMP256, caapi: caapiv1.EncryptionAlgorithm_ENCRYPTION_ALGORITHM_ECDH_P256}}}
 	ctx := context.Background()
 
 	initiated, err := c.InitiateRemoteAttestation(ctx, &caapiv1.InitiateCredentialAcquistionRequest{Target: retrieveTarget, CredentialType: caapiv1.CredentialType_CREDENTIAL_TYPE_API_KEY})
@@ -277,7 +277,7 @@ func requireStatus(t *testing.T, err error, code codes.Code, description string)
 }
 
 // The answer of attest-initiate reaches CAAPI with the mode of its mechanism, and with the CSK algorithm or the CEK
-// suite that the policy chose.
+// algorithm that the policy chose.
 func TestInitiation(t *testing.T) {
 	c := newConduit(nil)
 	handle := []byte("0123456789abcdef") // a Freshness Handle of 16 octets, the shortest that TACRA allows
@@ -311,7 +311,7 @@ func TestInitiation(t *testing.T) {
 
 // An answer of attest-initiate that TACRA does not define, or that the policy does not allow, is an error that names
 // what the EST server answered and what is allowed. The mechanism "renew", the Freshness Kind "present-counter", the
-// CSK algorithm "ecdsa-p384-sha384" and the CEK suite with X25519 are invented for these cases: TACRA does not define
+// CSK algorithm "ecdsa-p384-sha384" and the CEK algorithm with X25519 are invented for these cases: TACRA does not define
 // them.
 func TestInitiationErrors(t *testing.T) {
 	c := newConduit(nil)
@@ -350,19 +350,19 @@ func TestInitiationErrors(t *testing.T) {
 			description: `the EST server accepts the CSK algorithms []; the policy of this CAS Client allows ["ecdsa-p256-sha256"]`,
 		},
 		{
-			name: "retrieve: the EST server does not accept any of the allowed CEK suites",
+			name: "retrieve: the EST server does not accept any of the allowed CEK algorithms",
 			answer: &est.AttestationInitiateResponse{
 				FreshnessKind: est.FreshnessPresentNonce, Mechanism: est.MechanismRetrieve, AcceptableCEK: []string{"DHKEM(X25519, HKDF-SHA256)+HKDF-SHA256+AES-256-GCM"},
 			},
 			code: codes.FailedPrecondition,
-			description: `the EST server accepts the CEK suites ["DHKEM(X25519, HKDF-SHA256)+HKDF-SHA256+AES-256-GCM"]; ` +
+			description: `the EST server accepts the CEK algorithms ["DHKEM(X25519, HKDF-SHA256)+HKDF-SHA256+AES-256-GCM"]; ` +
 				`the policy of this CAS Client allows ["MLKEM768-P256+HKDF-SHA256+AES-256-GCM" "DHKEM(P-256, HKDF-SHA256)+HKDF-SHA256+AES-256-GCM"]`,
 		},
 		{
-			name:   "retrieve: the EST server does not name any CEK suite",
+			name:   "retrieve: the EST server does not name any CEK algorithm",
 			answer: &est.AttestationInitiateResponse{FreshnessKind: est.FreshnessPresentNonce, Mechanism: est.MechanismRetrieve},
 			code:   codes.FailedPrecondition,
-			description: `the EST server accepts the CEK suites []; ` +
+			description: `the EST server accepts the CEK algorithms []; ` +
 				`the policy of this CAS Client allows ["MLKEM768-P256+HKDF-SHA256+AES-256-GCM" "DHKEM(P-256, HKDF-SHA256)+HKDF-SHA256+AES-256-GCM"]`,
 		},
 	} {
@@ -376,10 +376,10 @@ func TestInitiationErrors(t *testing.T) {
 	}
 }
 
-// The policy decides, not the order in which the EST server lists what it accepts: the first allowed CEK suite that
-// the EST server accepts is the one of the Retrieval.
+// The policy decides, not the order in which the EST server lists what it accepts: the first allowed CEK algorithm
+// that the EST server accepts is the one of the Retrieval.
 func TestPolicyOrder(t *testing.T) {
-	hybrid, p256 := defaultPolicy().cekSuites[0], defaultPolicy().cekSuites[1]
+	hybrid, p256 := defaultPolicy().cekAlgorithms[0], defaultPolicy().cekAlgorithms[1]
 	both := []string{est.AcceptableCEKDHKEMP256, est.AcceptableCEKMLKEM768P256}
 	for _, tt := range []struct {
 		name       string
@@ -387,10 +387,10 @@ func TestPolicyOrder(t *testing.T) {
 		acceptable []string
 		expect     caapiv1.EncryptionAlgorithm
 	}{
-		{"the hybrid suite first, and the EST server accepts both", policy{cekSuites: []cekSuite{hybrid, p256}}, both, hybrid.caapi},
-		{"the hybrid suite first, and the EST server accepts the P-256 suite only", policy{cekSuites: []cekSuite{hybrid, p256}}, both[:1], p256.caapi},
-		{"the P-256 suite first, and the EST server accepts both", policy{cekSuites: []cekSuite{p256, hybrid}}, both, p256.caapi},
-		{"the P-256 suite only, and the EST server accepts both", policy{cekSuites: []cekSuite{p256}}, both, p256.caapi},
+		{"MLKEM768-P256 first, and the EST server accepts both", policy{cekAlgorithms: []cekAlgorithm{hybrid, p256}}, both, hybrid.caapi},
+		{"MLKEM768-P256 first, and the EST server accepts ECDH P-256 only", policy{cekAlgorithms: []cekAlgorithm{hybrid, p256}}, both[:1], p256.caapi},
+		{"ECDH P-256 first, and the EST server accepts both", policy{cekAlgorithms: []cekAlgorithm{p256, hybrid}}, both, p256.caapi},
+		{"ECDH P-256 only, and the EST server accepts both", policy{cekAlgorithms: []cekAlgorithm{p256}}, both, p256.caapi},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if got, err := tt.policy.encryptionAlgorithm(tt.acceptable); err != nil || got != tt.expect {
@@ -399,17 +399,17 @@ func TestPolicyOrder(t *testing.T) {
 		})
 	}
 
-	// A policy that allows the hybrid suite only does not fall back to a suite that it does not list.
-	_, err := policy{cekSuites: []cekSuite{hybrid}}.encryptionAlgorithm(both[:1])
-	requireStatus(t, err, codes.FailedPrecondition, `the EST server accepts the CEK suites ["DHKEM(P-256, HKDF-SHA256)+HKDF-SHA256+AES-256-GCM"]; `+
+	// A policy that allows MLKEM768-P256 only does not fall back to an algorithm that it does not list.
+	_, err := policy{cekAlgorithms: []cekAlgorithm{hybrid}}.encryptionAlgorithm(both[:1])
+	requireStatus(t, err, codes.FailedPrecondition, `the EST server accepts the CEK algorithms ["DHKEM(P-256, HKDF-SHA256)+HKDF-SHA256+AES-256-GCM"]; `+
 		`the policy of this CAS Client allows ["MLKEM768-P256+HKDF-SHA256+AES-256-GCM"]`)
 }
 
 // Every entry of the default policy has a name and a value that CAAPI defines, and each name is listed once.
 func TestDefaultPolicy(t *testing.T) {
 	p := defaultPolicy()
-	if len(p.cskAlgorithms) == 0 || len(p.cekSuites) == 0 {
-		t.Fatalf("the default policy allows %d CSK algorithms and %d CEK suites", len(p.cskAlgorithms), len(p.cekSuites))
+	if len(p.cskAlgorithms) == 0 || len(p.cekAlgorithms) == 0 {
+		t.Fatalf("the default policy allows %d CSK algorithms and %d CEK algorithms", len(p.cskAlgorithms), len(p.cekAlgorithms))
 	}
 	seen := map[string]bool{}
 	for _, algorithm := range p.cskAlgorithms {
@@ -418,11 +418,11 @@ func TestDefaultPolicy(t *testing.T) {
 		}
 		seen[algorithm.name] = true
 	}
-	for _, suite := range p.cekSuites {
-		if _, defined := caapiv1.EncryptionAlgorithm_name[int32(suite.caapi)]; !defined || suite.caapi == caapiv1.EncryptionAlgorithm_ENCRYPTION_ALGORITHM_UNSPECIFIED || suite.name == "" || seen[suite.name] {
-			t.Errorf("the CEK suite %q -> %v", suite.name, suite.caapi)
+	for _, algorithm := range p.cekAlgorithms {
+		if _, defined := caapiv1.EncryptionAlgorithm_name[int32(algorithm.caapi)]; !defined || algorithm.caapi == caapiv1.EncryptionAlgorithm_ENCRYPTION_ALGORITHM_UNSPECIFIED || algorithm.name == "" || seen[algorithm.name] {
+			t.Errorf("the CEK algorithm %q -> %v", algorithm.name, algorithm.caapi)
 		}
-		seen[suite.name] = true
+		seen[algorithm.name] = true
 	}
 }
 

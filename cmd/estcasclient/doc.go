@@ -5,12 +5,12 @@
 // does not hold any Workload keys, does not appraise any Evidence, and does not
 // open any container.
 //
-// An initiation answers with one CSK algorithm or with one CEK suite: the first
-// entry of the policy of the CAS Client that the EST server accepts. The policy
-// allows ecdsa-p256-sha256 for the CSK and, for the CEK, the hybrid suite of
-// the hpke-base container first and the P-256 suite second. When the EST server
-// does not accept any of them, the initiation is an error that names what the
-// EST server accepts and what the policy allows.
+// An initiation answers with one CSK algorithm or with one CEK algorithm: the
+// first entry of the policy of the CAS Client that the EST server accepts. The
+// policy allows ECDSA P-256 for the CSK and, for the CEK, MLKEM768-P256, the
+// hybrid KEM of the hpke-base container, first and ECDH P-256 second. When the
+// EST server does not accept any of them, the initiation is an error that names
+// what the EST server accepts and what the policy allows.
 //
 // Environment:
 //
