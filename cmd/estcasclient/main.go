@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"slices"
 
 	caapiv1 "github.com/TWI-Unified-Model/tacra/gen/go/caapi/v1"
 	"github.com/globalsign/est"
@@ -21,10 +20,18 @@ import (
 // bindingHash is the hash of the binding value that the request declares.
 const bindingHash = "sha512"
 
-// conduit serves CAAPI over one EST server.
+// conduit serves CAAPI over one EST server, with the policy for the CSK
+// algorithms and the CEK suites that it allows.
 type conduit struct {
 	caapiv1.UnimplementedCredentialAcquisitionServiceServer
-	est *est.Client
+	est    *est.Client
+	policy policy
+}
+
+// newConduit serves CAAPI over the EST server of client, with the default
+// policy.
+func newConduit(client *est.Client) *conduit {
+	return &conduit{est: client, policy: defaultPolicy()}
 }
 
 var credentialTypes = map[caapiv1.CredentialType]string{
@@ -45,14 +52,14 @@ var freshnessKinds = map[string]caapiv1.FreshnessKind{
 }
 
 // freshnessKindName is the name of a Freshness Kind as the EST profile spells
-// it, or empty for a kind that the profile does not define.
-func freshnessKindName(kind caapiv1.FreshnessKind) string {
+// it. A Freshness Kind that is not defined by TACRA is an error.
+func freshnessKindName(kind caapiv1.FreshnessKind) (string, error) {
 	for name, value := range freshnessKinds {
 		if value == kind {
-			return name
+			return name, nil
 		}
 	}
-	return ""
+	return "", status.Errorf(codes.InvalidArgument, "Freshness Kind %v is not defined by TACRA", kind)
 }
 
 func credentialType(t caapiv1.CredentialType) (string, error) {
@@ -83,8 +90,9 @@ func grpcError(err error) error {
 		return status.Error(codes.PermissionDenied, refusal.Error())
 	case http.StatusTooManyRequests:
 		return status.Error(codes.ResourceExhausted, refusal.Error())
+	default:
+		return status.Error(codes.Unavailable, refusal.Error())
 	}
-	return status.Error(codes.Unavailable, refusal.Error())
 }
 
 func optional(s *string) *string {
@@ -104,31 +112,38 @@ func (c *conduit) InitiateRemoteAttestation(ctx context.Context, in *caapiv1.Ini
 	if err != nil {
 		return nil, grpcError(err)
 	}
-	return initiation(answer)
+	return c.initiation(answer)
 }
 
-// initiation is the answer of attest-initiate as CAAPI carries it. A mechanism
-// that is neither enroll nor retrieve is an answer outside the profile.
-func initiation(answer *est.AttestationInitiateResponse) (*caapiv1.InitiateCredentialAcquisitionResponse, error) {
-	out := &caapiv1.InitiateCredentialAcquisitionResponse{FreshnessKind: freshnessKinds[answer.FreshnessKind]}
+// initiation is the answer of attest-initiate as CAAPI carries it. Only Enroll
+// and Retrieve mechanisms are supported by TACRA. The answer is an error when
+// it names another mechanism, when it names a Freshness Kind that is not
+// defined by TACRA, or when it does not name any CSK algorithm or CEK suite
+// that the policy allows.
+func (c *conduit) initiation(answer *est.AttestationInitiateResponse) (*caapiv1.InitiateCredentialAcquisitionResponse, error) {
+	kind, ok := freshnessKinds[answer.FreshnessKind]
+	if !ok {
+		return nil, status.Errorf(codes.Unavailable, "the EST server answered the Freshness Kind %q, which is not defined by TACRA", answer.FreshnessKind)
+	}
+	out := &caapiv1.InitiateCredentialAcquisitionResponse{FreshnessKind: kind}
 	if len(answer.Handle) > 0 {
 		out.FreshnessHandle = answer.Handle
 	}
 	switch answer.Mechanism {
 	case est.MechanismEnroll:
+		algorithm, err := c.policy.signingAlgorithm(answer.AcceptableCSK)
+		if err != nil {
+			return nil, err
+		}
 		out.Mode = caapiv1.CredentialAcquisitionMode_ACQUISITION_ENROLL
-		if slices.Contains(answer.AcceptableCSK, est.SigECDSAP256SHA256) {
-			out.SigningAlgorithm = caapiv1.SigningAlgorithm_SIGNING_ALGORITHM_ECDSA_P256.Enum()
-		}
+		out.SigningAlgorithm = algorithm.Enum()
 	case est.MechanismRetrieve:
-		out.Mode = caapiv1.CredentialAcquisitionMode_ACQUISITION_RETRIEVE
-		// The hybrid suite of the container first, when the EST server accepts it.
-		switch {
-		case slices.Contains(answer.AcceptableCEK, est.AcceptableCEKMLKEM768P256):
-			out.EncryptionAlgorithm = caapiv1.EncryptionAlgorithm_ENCRYPTION_ALGORITHM_MLKEM768_P256.Enum()
-		case slices.Contains(answer.AcceptableCEK, est.AcceptableCEKDHKEMP256):
-			out.EncryptionAlgorithm = caapiv1.EncryptionAlgorithm_ENCRYPTION_ALGORITHM_ECDH_P256.Enum()
+		algorithm, err := c.policy.encryptionAlgorithm(answer.AcceptableCEK)
+		if err != nil {
+			return nil, err
 		}
+		out.Mode = caapiv1.CredentialAcquisitionMode_ACQUISITION_RETRIEVE
+		out.EncryptionAlgorithm = algorithm.Enum()
 	default:
 		return nil, status.Errorf(codes.Unavailable, "the EST server answered the mechanism %q; the allowed mechanisms are %s and %s",
 			answer.Mechanism, est.MechanismEnroll, est.MechanismRetrieve)
@@ -142,10 +157,14 @@ func (c *conduit) EnrollCredential(ctx context.Context, in *caapiv1.EnrollCreden
 	if err != nil {
 		return nil, err
 	}
+	kind, err := freshnessKindName(in.GetFreshnessKind())
+	if err != nil {
+		return nil, err
+	}
 	certificate, err := c.est.EnrollCredential(ctx, &est.AttestedEnrollmentRequest{
 		Target:         in.GetTarget(),
 		CredentialType: name,
-		FreshnessKind:  freshnessKindName(in.GetFreshnessKind()),
+		FreshnessKind:  kind,
 		Handle:         in.GetFreshnessElement(),
 		CSR:            in.GetCsr(),
 		Evidence:       in.GetEvidence(),
@@ -156,22 +175,26 @@ func (c *conduit) EnrollCredential(ctx context.Context, in *caapiv1.EnrollCreden
 	if err != nil {
 		return nil, grpcError(err)
 	}
-	// The credential goes back as a PEM certificate bundle, which here is the one certificate.
+	// The credential goes back as a PEM certificate bundle, which here holds a single certificate.
 	bundle := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate.Raw})
 	return &caapiv1.EnrollCredentialResponse{PlaintextCredential: bundle}, nil
 }
 
 // RetrieveCredential is attest-retrieve. The container goes back to the CAI as
-// the EST server answered it.
+// the EST server answered it. An answer without a container is an error.
 func (c *conduit) RetrieveCredential(ctx context.Context, in *caapiv1.RetrieveCredentialRequest) (*caapiv1.RetrieveCredentialResponse, error) {
 	name, err := credentialType(in.GetCredentialType())
+	if err != nil {
+		return nil, err
+	}
+	kind, err := freshnessKindName(in.GetFreshnessKind())
 	if err != nil {
 		return nil, err
 	}
 	sealed, err := c.est.RetrieveCredentialRaw(ctx, &est.AttestedRetrievalRequest{
 		Target:         in.GetTarget(),
 		CredentialType: name,
-		FreshnessKind:  freshnessKindName(in.GetFreshnessKind()),
+		FreshnessKind:  kind,
 		Handle:         in.GetFreshnessElement(),
 		CEKPub:         in.GetCekPub(),
 		Evidence:       in.GetEvidence(),
@@ -181,6 +204,9 @@ func (c *conduit) RetrieveCredential(ctx context.Context, in *caapiv1.RetrieveCr
 	})
 	if err != nil {
 		return nil, grpcError(err)
+	}
+	if len(sealed) == 0 {
+		return nil, status.Error(codes.Unavailable, "the EST server answered attest-retrieve without a container")
 	}
 	return &caapiv1.RetrieveCredentialResponse{WrappedCredential: sealed}, nil
 }
@@ -205,7 +231,7 @@ func main() {
 		fail("listen %s: %v", listen, err)
 	}
 	s := grpc.NewServer()
-	caapiv1.RegisterCredentialAcquisitionServiceServer(s, &conduit{est: &est.Client{Host: server, ExplicitAnchor: pool}})
+	caapiv1.RegisterCredentialAcquisitionServiceServer(s, newConduit(&est.Client{Host: server, ExplicitAnchor: pool}))
 	fmt.Printf("EST Client: CAAPI on %s, EST server %s\n", listen, server)
 	if err := s.Serve(ln); err != nil {
 		fail("EST Client failed: %v", err)
