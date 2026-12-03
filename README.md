@@ -145,7 +145,7 @@ Relying Party expects, in one of two modes.
 
 Every request is checked against the profile's syntax before anything else
 (`attest_syntax.go`); a request the profile does not describe is refused
-with 400 and a reason. The server runs with one of two backends.
+with 400 and a reason. The server runs with one of three backends.
 
 ### The mock backend: a mock CA, a mock TEE and a mock Verifier
 
@@ -241,3 +241,78 @@ binding, the sessions and the conduit in process, and the backend's answers
 when a Verifier or a RATS Relying Party cannot be reached; `internal/refvectors` checks the
 library's messages against the vectors a reference implementation recorded
 on Google Cloud SEV-SNP hardware.
+
+### The CAS Server Plug-in backend: a Verifier, a Credential Authority and a Secret Vault
+
+With a `credential_acquisition` section the server hosts the CAS Server
+Plug-in of TACRA, the `casserver` module of the TACRA repository
+(`internal/cas`). The server is then the Credential Acquisition System Server
+and the RATS Relying Party at once: it issues the Freshness Handle, sends the
+Evidence to a Verifier, verifies the Attestation Results and the binding of
+the key to the Evidence, has the configured Credential Authority certify the
+key of an Enrollment, and reads and seals the credential of a Retrieval. The
+keys are:
+
+- `tls`: required, with `listen_address`, `certificates` and `private_key`;
+  the resources are served over TLS 1.3.
+- `credential_acquisition`: the settings of the plug-in, in JSON, as
+  [its document](https://github.com/TWI-Unified-Model/tacra/blob/main/casserver/README.md#configuration)
+  describes them: `acceptable_evidence`, `verifier`, `target`, `secret_vault`
+  and `credential_authority`. A Target in enroll mode needs a
+  `credential_authority`: this server has no CA of its own.
+- `credential_acquisition.ca_certs`: the PEM chain of the Credential
+  Authority, returned at `/cacerts`.
+
+The section does not mix with `tacra`, `mock_ca` or `attest`: the server runs
+one backend, and with this section it does not create the mock CA, which is
+for testing and development. The classic EST resources are not offered, so
+that an attested request is never answered by a classic operation; `/cacerts`
+answers when `ca_certs` is set. A refusal of the plug-in, a gRPC status,
+becomes the HTTP status of the profile with the same reason:
+
+| Refusal of the plug-in, with its gRPC number | HTTP status |
+|---|---|
+| `InvalidArgument` (3) | 400 |
+| `NotFound` (5) | 404 |
+| `PermissionDenied` (7) | 403 |
+| `ResourceExhausted` (8) | 429 |
+| `Unimplemented` (12): a Credential Type that is not supported for the Target | 422 |
+| `Unavailable` (14) | 503 |
+| any other | 500 |
+
+For the plug-in, Attestation Results whose nonce does not match the binding
+value are a failed Remote Attestation: the answer is 403, where the profile
+names 400.
+
+The tests of the backend (`internal/cas`) cover the refusals of a
+configuration and the mapping of the statuses. The demonstration in simulation
+of the TACRA repository (`readme_demo_simulation.md`) runs this backend with
+Veraison, step-ca and HashiCorp Vault.
+
+### The EST Client: `estcasclient`
+
+`cmd/estcasclient` is the CAS Client of the EST binding of TACRA. It serves
+the Credential Acquisition API (CAAPI) of TACRA to the CAI beside it, and
+carries each call to the EST server as `attest-initiate`, `attest-enroll` and
+`attest-retrieve`. It is a conduit: it does not hold any Workload keys, does
+not appraise any Evidence, and does not open any container.
+
+An initiation answers with one CSK algorithm or with one CEK algorithm: the
+first entry of the policy of the CAS Client that the EST server accepts. The
+policy allows ECDSA P-256 for the CSK and, for the CEK, MLKEM768-P256, the
+hybrid KEM of the hpke-base container, first and ECDH P-256 second. When the
+EST server does not accept any of them, the CAS Client answers the initiation
+with `FailedPrecondition` (9), and names what the EST server accepts and what
+the policy allows. The CAS Client answers with `Unavailable` (14) when the EST
+server names a mechanism that is not supported by TACRA or a Freshness Kind
+that is not defined by TACRA, and when the EST server answers
+`attest-retrieve` without a container.
+
+| Environment | Meaning | Default |
+|---|---|---|
+| `EST_CLIENT_LISTEN` | the address of the CAAPI service | `:9090` |
+| `EST_SERVER` | the host and port of the EST server | `localhost:8443` |
+| `EST_SERVER_CA` | the file of the certificate under which the EST server serves TLS, PEM | none: required |
+
+Its tests run the three calls end to end against the mock backend. The image
+of the repository carries both commands, `estserver` and `estcasclient`.
