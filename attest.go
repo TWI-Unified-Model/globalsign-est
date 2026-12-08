@@ -71,7 +71,7 @@ const (
 // is 403.
 func KnownCredentialType(t string) bool {
 	switch t {
-	case CredentialTypeJWT, CredentialTypePSK, CredentialTypeAPIKey, CredentialTypeX509, CredentialTypeWIC, CredentialTypeWIT, CredentialTypePrivateKey:
+	case CredentialTypeJWT, CredentialTypePSK, CredentialTypeAPIKey, CredentialTypeX509, CredentialTypeWIC, CredentialTypeWIT:
 		return true
 	}
 	return false
@@ -116,11 +116,6 @@ const (
 	mockClaimFreshnessKind int64 = -70004
 	mockClaimBindingDigest int64 = -70005
 )
-
-// CredentialTypePrivateKey is the Credential Type of a private key shared by the instances of a replicated service,
-// released by Retrieval only. A credential item in the released bundle carries one of the credential types as its
-// type.
-const CredentialTypePrivateKey = "private-key"
 
 // AttestationCA is an optional interface which a CA backing an EST server may
 // implement in order to support attested credential acquisition. A backing CA
@@ -203,12 +198,18 @@ type AttestedRetrievalRequest struct {
 	CredentialHint *string `json:"credential_hint,omitempty"`
 }
 
+// CredentialItemFormatPKCS8 is the format of the credential item that carries the private key of a released x509 or
+// wic credential (TACRA, Section "Sealing the Released Credential"): the octets of that item are a DER
+// PrivateKeyInfo (RFC 5958).
+const CredentialItemFormatPKCS8 = "pkcs8"
+
 // CredentialItem is a single credential inside a decrypted bundle, the credential-item of the EST profile's CDDL: its
 // type, a credential type, and its value, the unpadded base64url of the credential's octets: a DER certificate
-// for x509 and wic, a DER PrivateKeyInfo for private-key, the key octets for psk, the UTF-8 of the token for wit, jwt
-// and api-key. Format names another encoding of
-// those octets when the Secret Vault's policy uses one; Purpose is one of the key-block attributes the policy sets,
-// here "ca" on a certificate of the chain.
+// for x509 and wic, the key octets for psk, the UTF-8 of the token for wit, jwt and api-key. Format names another
+// encoding of those octets when the policy of the Secret Vault uses one; Purpose is one of the key-block attributes
+// that the policy sets, here "ca" on a certificate of the chain. The private key of a released x509 or wic
+// credential is a separate item in the same bundle: its type is the Credential Type of the certificate, and its
+// Format is CredentialItemFormatPKCS8.
 type CredentialItem struct {
 	Type    string   `json:"type"`
 	Format  string   `json:"format,omitempty"`

@@ -449,6 +449,22 @@ func TestMockFlowCredentialTypeNotSupported(t *testing.T) {
 	}
 }
 
+// TestMockFlowPrivateKeyNotCredentialType: private-key is not a Credential Type. An attest-initiate that names it is
+// refused with 400, like any other value of credential_type that the profile does not define.
+func TestMockFlowPrivateKeyNotCredentialType(t *testing.T) {
+	f := newMockFlow(t)
+	kind := est.FreshnessPresentNonce
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	for _, target := range []string{flowEnrollTarget(kind), flowRetrieveTarget(kind)} {
+		_, err := f.client.InitiateRemoteAttestation(ctx, target, "private-key", "")
+		var estErr est.Error
+		if !errors.As(err, &estErr) || estErr.StatusCode() != http.StatusBadRequest {
+			t.Fatalf("attest-initiate for %s with the credential_type private-key: %v, expected 400", target, err)
+		}
+	}
+}
+
 // TestMockFlowRetrieveX509Credential: attest-retrieve of an x.509 credential
 // releases, in the container sealed to the CEK, a certificate the mock CA
 // issued to the attested workload, the PKCS#8 private key that matches it and
@@ -460,8 +476,8 @@ func TestMockFlowRetrieveX509Credential(t *testing.T) {
 	kind := est.FreshnessPresentNonce
 	bundle, evidence, group := f.retrieveX509(t, kind, nil)
 
-	// the items, typed with the profile's credential types: the certificate (x509), its private key (private-key)
-	// and the CA chain (x509 items with the purpose "ca"), every value the base64url of the credential's octets
+	// the items, each of the Credential Type x509: the certificate, its private key (the format pkcs8) and the CA
+	// chain (the purpose "ca"), every value the base64url of the octets it carries
 	var leaf, keyDER []byte
 	var chain []*x509.Certificate
 	for _, item := range bundle.CredentialItems {
@@ -470,7 +486,7 @@ func TestMockFlowRetrieveX509Credential(t *testing.T) {
 			t.Fatalf("item %q: %v", item.Type, err)
 		}
 		switch {
-		case item.Type == est.CredentialTypeX509 && len(item.Purpose) == 0:
+		case item.Type == est.CredentialTypeX509 && item.Format == "" && len(item.Purpose) == 0:
 			leaf = octets
 		case item.Type == est.CredentialTypeX509 && len(item.Purpose) == 1 && item.Purpose[0] == "ca":
 			c, err := x509.ParseCertificate(octets)
@@ -478,7 +494,7 @@ func TestMockFlowRetrieveX509Credential(t *testing.T) {
 				t.Fatalf("CA chain: %v", err)
 			}
 			chain = append(chain, c)
-		case item.Type == est.CredentialTypePrivateKey:
+		case item.Type == est.CredentialTypeX509 && item.Format == est.CredentialItemFormatPKCS8 && len(item.Purpose) == 0:
 			keyDER = octets
 		default:
 			t.Fatalf("an item the mock Secret Vault does not release: %+v", item)
@@ -562,11 +578,11 @@ func TestMockFlowRetrieveX509Credential(t *testing.T) {
 	}
 }
 
-// leafOf is the certificate of a released x509 bundle: the x509 item that carries no purpose, where the CA chain's
-// carry "ca".
+// leafOf is the certificate of a released x509 bundle: the x509 item that carries no format and no purpose, where the
+// private key carries the format pkcs8 and the certificates of the CA chain the purpose "ca".
 func leafOf(bundle *est.CredentialBundle) []byte {
 	for _, item := range bundle.CredentialItems {
-		if item.Type == est.CredentialTypeX509 && len(item.Purpose) == 0 {
+		if item.Type == est.CredentialTypeX509 && item.Format == "" && len(item.Purpose) == 0 {
 			octets, _ := item.Bytes()
 			return octets
 		}

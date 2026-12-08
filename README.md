@@ -188,7 +188,7 @@ attestation failed is refused with 403 whatever its `credential_type`.
 A request that names no `credential_type`
 takes what the policy gives: x509 at enrollment, x509 at retrieval. Named,
 the type is released or refused: the mock Secret Vault releases `x509` (the
-certificate as an `x509` item, its key as a `private-key` item, the CA chain
+certificate as an `x509` item, its key as an `x509` item with the format `pkcs8`, the CA chain
 as `x509` items with the purpose `ca`), `api-key` (a hex token) and `psk`;
 every item's value is the unpadded base64url of the credential's octets. It
 does not mint a `wic` at enrollment yet, which the profile allows. A request to the resource of the other mode, `attest-enroll` for a
