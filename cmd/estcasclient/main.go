@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -28,10 +29,10 @@ type conduit struct {
 	policy policy
 }
 
-// newConduit serves CAAPI over the EST server of client, with the default
-// policy.
-func newConduit(client *est.Client) *conduit {
-	return &conduit{est: client, policy: defaultPolicy()}
+// newConduit serves CAAPI over the EST server of client, with the policy for
+// the CSK algorithms and the CEK algorithms.
+func newConduit(client *est.Client, p policy) *conduit {
+	return &conduit{est: client, policy: p}
 }
 
 var credentialTypes = map[caapiv1.CredentialType]string{
@@ -226,16 +227,64 @@ func main() {
 	if !pool.AppendCertsFromPEM(anchor) {
 		fail("EST_SERVER_CA: no certificate in %s", anchorPath)
 	}
+	p, err := policyFromEnvironment()
+	if err != nil {
+		fail("%v", err)
+	}
 	ln, err := net.Listen("tcp", listen)
 	if err != nil {
 		fail("listen %s: %v", listen, err)
 	}
 	s := grpc.NewServer()
-	caapiv1.RegisterCredentialAcquisitionServiceServer(s, newConduit(&est.Client{Host: server, ExplicitAnchor: pool}))
+	caapiv1.RegisterCredentialAcquisitionServiceServer(s, newConduit(&est.Client{Host: server, ExplicitAnchor: pool}, p))
 	fmt.Printf("EST Client: CAAPI on %s, EST server %s\n", listen, server)
 	if err := s.Serve(ln); err != nil {
 		fail("EST Client failed: %v", err)
 	}
+}
+
+// The variables of the environment that set the policy: each is a JSON array
+// of algorithm names, in the order of preference.
+const (
+	envAllowedCSK = "EST_CLIENT_ALLOWED_CSK"
+	envAllowedCEK = "EST_CLIENT_ALLOWED_CEK"
+)
+
+// policyFromEnvironment returns the policy that the environment sets. A
+// variable that is not set, or is set to the empty string, stands for the
+// list of the default policy.
+func policyFromEnvironment() (policy, error) {
+	allowedCSKAlgorithms, err := allowedList(envAllowedCSK)
+	if err != nil {
+		return policy{}, err
+	}
+	allowedCEKAlgorithms, err := allowedList(envAllowedCEK)
+	if err != nil {
+		return policy{}, err
+	}
+	p, err := newPolicy(allowedCSKAlgorithms, allowedCEKAlgorithms)
+	if err != nil {
+		return policy{}, fmt.Errorf("%s and %s: %w", envAllowedCSK, envAllowedCEK, err)
+	}
+	return p, nil
+}
+
+// allowedList reads a list of algorithm names from a variable of the
+// environment. The list is nil when the variable is not set or is set to the
+// empty string. It is an error when the value is not a JSON array of strings.
+func allowedList(key string) ([]string, error) {
+	value := os.Getenv(key)
+	if value == "" {
+		return nil, nil
+	}
+	var names []string
+	if err := json.Unmarshal([]byte(value), &names); err != nil {
+		return nil, fmt.Errorf("%s is not a JSON array of algorithm names: %w", key, err)
+	}
+	if names == nil {
+		return nil, fmt.Errorf("%s is not a JSON array of algorithm names: it is null", key)
+	}
+	return names, nil
 }
 
 func fail(format string, args ...any) {
