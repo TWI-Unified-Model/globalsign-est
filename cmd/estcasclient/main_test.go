@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -91,7 +92,7 @@ func testConduit(t *testing.T) (*conduit, *ecdsa.PrivateKey) {
 	roots := x509.NewCertPool()
 	roots.AddCert(caCerts[len(caCerts)-1])
 	host := strings.TrimPrefix(s.URL, "https://")
-	return newConduit(&est.Client{Host: host, ExplicitAnchor: roots, HostHeader: "localhost:" + strings.Split(host, ":")[1]}), provider
+	return newConduit(&est.Client{Host: host, ExplicitAnchor: roots, HostHeader: "localhost:" + strings.Split(host, ":")[1]}, defaultPolicy()), provider
 }
 
 // Enroll through CAAPI: Initiate answers with the mode, the Freshness Handle and the CSK algorithm, and Enroll
@@ -228,7 +229,7 @@ func TestRetrieveWithoutAContainer(t *testing.T) {
 	t.Cleanup(s.Close)
 	roots := x509.NewCertPool()
 	roots.AddCert(s.Certificate())
-	c := newConduit(&est.Client{Host: strings.TrimPrefix(s.URL, "https://"), ExplicitAnchor: roots})
+	c := newConduit(&est.Client{Host: strings.TrimPrefix(s.URL, "https://"), ExplicitAnchor: roots}, defaultPolicy())
 
 	_, err := c.RetrieveCredential(context.Background(), &caapiv1.RetrieveCredentialRequest{
 		Target: retrieveTarget, CredentialType: caapiv1.CredentialType_CREDENTIAL_TYPE_API_KEY,
@@ -279,7 +280,7 @@ func requireStatus(t *testing.T, err error, code codes.Code, description string)
 // The answer of attest-initiate reaches CAAPI with the mode of its mechanism, and with the CSK algorithm or the CEK
 // algorithm that the policy chose.
 func TestInitiation(t *testing.T) {
-	c := newConduit(nil)
+	c := newConduit(nil, defaultPolicy())
 	handle := []byte("0123456789abcdef") // a Freshness Handle of 16 octets, the shortest that TACRA allows
 
 	enroll, err := c.initiation(&est.AttestationInitiateResponse{
@@ -314,7 +315,7 @@ func TestInitiation(t *testing.T) {
 // CSK algorithm "ecdsa-p384-sha384" and the CEK algorithm with X25519 are invented for these cases: TACRA does not define
 // them.
 func TestInitiationErrors(t *testing.T) {
-	c := newConduit(nil)
+	c := newConduit(nil, defaultPolicy())
 	for _, tt := range []struct {
 		name        string
 		answer      *est.AttestationInitiateResponse
@@ -403,6 +404,149 @@ func TestPolicyOrder(t *testing.T) {
 	_, err := policy{cekAlgorithms: []cekAlgorithm{hybrid}}.encryptionAlgorithm(both[:1])
 	requireStatus(t, err, codes.FailedPrecondition, `the EST server accepts the CEK algorithms ["DHKEM(P-256, HKDF-SHA256)+HKDF-SHA256+AES-256-GCM"]; `+
 		`the policy of this CAS Client allows ["MLKEM768-P256+HKDF-SHA256+AES-256-GCM"]`)
+}
+
+// A list sets the order of preference, and a list that is not set stands for the list of the default policy. The CSK
+// algorithm "ecdsa-p521-sha512" is invented for this test: TACRA does not define it.
+func TestNewPolicy(t *testing.T) {
+	p, err := newPolicy(nil, nil)
+	if err != nil || !slices.Equal(p.cskAlgorithms, defaultPolicy().cskAlgorithms) || !slices.Equal(p.cekAlgorithms, defaultPolicy().cekAlgorithms) {
+		t.Fatalf("without lists: %v and %v; expected the default policy", p, err)
+	}
+
+	// ECDH P-256 first: the EST server accepts both CEK algorithms, and the policy decides. The list of CSK algorithms
+	// is not set.
+	both := []string{est.AcceptableCEKMLKEM768P256, est.AcceptableCEKDHKEMP256}
+	p, err = newPolicy(nil, []string{est.AcceptableCEKDHKEMP256, est.AcceptableCEKMLKEM768P256})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := p.encryptionAlgorithm(both); err != nil || got != caapiv1.EncryptionAlgorithm_ENCRYPTION_ALGORITHM_ECDH_P256 {
+		t.Errorf("ECDH P-256 first: got %v and %v", got, err)
+	}
+	if !slices.Equal(p.cskAlgorithms, defaultPolicy().cskAlgorithms) {
+		t.Errorf("the list of CSK algorithms is not set, and the policy allows %v", p.cskAlgorithms)
+	}
+
+	// ECDH P-256 alone: MLKEM768-P256 is not allowed, although the EST server accepts it.
+	p, err = newPolicy(nil, []string{est.AcceptableCEKDHKEMP256})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := p.encryptionAlgorithm(both); err != nil || got != caapiv1.EncryptionAlgorithm_ENCRYPTION_ALGORITHM_ECDH_P256 {
+		t.Errorf("ECDH P-256 alone: got %v and %v", got, err)
+	}
+	_, err = p.encryptionAlgorithm(both[:1])
+	requireStatus(t, err, codes.FailedPrecondition, `the EST server accepts the CEK algorithms ["MLKEM768-P256+HKDF-SHA256+AES-256-GCM"]; `+
+		`the policy of this CAS Client allows ["DHKEM(P-256, HKDF-SHA256)+HKDF-SHA256+AES-256-GCM"]`)
+
+	for _, tt := range []struct {
+		name       string
+		allowedCSK []string
+		allowedCEK []string
+		expect     string
+	}{
+		{
+			name:       "an empty list of CSK algorithms",
+			allowedCSK: []string{},
+			expect:     "the list of allowed CSK algorithms is empty",
+		},
+		{
+			name:       "an empty list of CEK algorithms",
+			allowedCEK: []string{},
+			expect:     "the list of allowed CEK algorithms is empty",
+		},
+		{
+			name:       "a CSK algorithm that this CAS Client does not support",
+			allowedCSK: []string{est.SigECDSAP256SHA256, "ecdsa-p521-sha512"},
+			expect:     `"ecdsa-p521-sha512" is not a CSK algorithm that this CAS Client supports; the supported CSK algorithms are ["ecdsa-p256-sha256"]`,
+		},
+		{
+			name:       "a CSK algorithm in the list of CEK algorithms",
+			allowedCEK: []string{est.SigECDSAP256SHA256},
+			expect: `"ecdsa-p256-sha256" is not a CEK algorithm that this CAS Client supports; ` +
+				`the supported CEK algorithms are ["MLKEM768-P256+HKDF-SHA256+AES-256-GCM" "DHKEM(P-256, HKDF-SHA256)+HKDF-SHA256+AES-256-GCM"]`,
+		},
+		{
+			name:       "a CSK algorithm that is listed twice",
+			allowedCSK: []string{est.SigECDSAP256SHA256, est.SigECDSAP256SHA256},
+			expect:     `the CSK algorithm "ecdsa-p256-sha256" is listed twice`,
+		},
+		{
+			name:       "a CEK algorithm that is listed twice",
+			allowedCEK: []string{est.AcceptableCEKDHKEMP256, est.AcceptableCEKMLKEM768P256, est.AcceptableCEKDHKEMP256},
+			expect:     `the CEK algorithm "DHKEM(P-256, HKDF-SHA256)+HKDF-SHA256+AES-256-GCM" is listed twice`,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := newPolicy(tt.allowedCSK, tt.allowedCEK); err == nil || err.Error() != tt.expect {
+				t.Errorf("got %v; expected %q", err, tt.expect)
+			}
+		})
+	}
+}
+
+// The environment sets the policy: each of the two variables is a JSON array of algorithm names, and a variable that
+// is not set stands for the list of the default policy.
+func TestPolicyFromEnvironment(t *testing.T) {
+	t.Setenv(envAllowedCSK, "")
+	t.Setenv(envAllowedCEK, "")
+	p, err := policyFromEnvironment()
+	if err != nil || !slices.Equal(p.cskAlgorithms, defaultPolicy().cskAlgorithms) || !slices.Equal(p.cekAlgorithms, defaultPolicy().cekAlgorithms) {
+		t.Fatalf("without the variables: %v and %v; expected the default policy", p, err)
+	}
+
+	t.Setenv(envAllowedCSK, `["ecdsa-p256-sha256"]`)
+	t.Setenv(envAllowedCEK, `["DHKEM(P-256, HKDF-SHA256)+HKDF-SHA256+AES-256-GCM", "MLKEM768-P256+HKDF-SHA256+AES-256-GCM"]`)
+	p, err = policyFromEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.cskAlgorithms) != 1 || p.cskAlgorithms[0].name != est.SigECDSAP256SHA256 ||
+		len(p.cekAlgorithms) != 2 || p.cekAlgorithms[0].name != est.AcceptableCEKDHKEMP256 || p.cekAlgorithms[1].name != est.AcceptableCEKMLKEM768P256 {
+		t.Errorf("the policy of the environment allows %v", p)
+	}
+
+	for _, tt := range []struct {
+		name         string
+		csk          string
+		cek          string
+		expectPrefix string
+	}{
+		{
+			name:         "a value that is not JSON",
+			csk:          "ecdsa-p256-sha256",
+			expectPrefix: "EST_CLIENT_ALLOWED_CSK is not a JSON array of algorithm names: ",
+		},
+		{
+			name:         "a JSON string in place of an array",
+			cek:          `"MLKEM768-P256+HKDF-SHA256+AES-256-GCM"`,
+			expectPrefix: "EST_CLIENT_ALLOWED_CEK is not a JSON array of algorithm names: ",
+		},
+		{
+			name:         "the JSON value null",
+			cek:          "null",
+			expectPrefix: "EST_CLIENT_ALLOWED_CEK is not a JSON array of algorithm names: it is null",
+		},
+		{
+			name:         "an empty array",
+			cek:          "[]",
+			expectPrefix: "EST_CLIENT_ALLOWED_CSK and EST_CLIENT_ALLOWED_CEK: the list of allowed CEK algorithms is empty",
+		},
+		{
+			name:         "an algorithm that this CAS Client does not support",
+			csk:          `["ecdsa-p521-sha512"]`,
+			expectPrefix: `EST_CLIENT_ALLOWED_CSK and EST_CLIENT_ALLOWED_CEK: "ecdsa-p521-sha512" is not a CSK algorithm that this CAS Client supports`,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(envAllowedCSK, tt.csk)
+			t.Setenv(envAllowedCEK, tt.cek)
+			if _, err := policyFromEnvironment(); err == nil || !strings.HasPrefix(err.Error(), tt.expectPrefix) {
+				t.Errorf("got %v; expected an error that begins with %q", err, tt.expectPrefix)
+			}
+		})
+	}
 }
 
 // Every entry of the default policy has a name and a value that CAAPI defines, and each name is listed once.
