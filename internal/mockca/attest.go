@@ -570,9 +570,10 @@ func groupID(res *attestationResults, profile, credentialHint string) string {
 
 // vaultBundle returns the pre-provisioned credential of credentialType for a group, minting it on first use. Replica
 // workloads sharing a group receive the same credential. The mock Secret Vault releases x509 (the certificate, its
-// private key as a private-key item, and the CA chain as x509 items with the purpose "ca"), api-key (a hex token) and
-// psk (32 key octets); a request that names another credential type is refused with 422, and one that names none is
-// given x509, the policy of this mock. Every value is the unpadded base64url of the credential's octets.
+// private key as an x509 item with the format pkcs8, and the CA chain as x509 items with the purpose "ca"), api-key
+// (a hex token) and psk (32 key octets); a request that names another Credential Type is refused with 422, and one
+// that names none is given x509, the policy of this mock. Every value is the unpadded base64url of the octets of the
+// credential.
 func (ca *AttestedCA) vaultBundle(
 	ctx context.Context,
 	gid string,
@@ -656,9 +657,13 @@ func (ca *AttestedCA) vaultBundle(
 		return nil, err
 	}
 
+	// The private key is a separate credential item in the same bundle: its type is the Credential Type of the
+	// certificate, and its format is pkcs8.
+	keyItem := est.NewCredentialItem(est.CredentialTypeX509, keyDER)
+	keyItem.Format = est.CredentialItemFormatPKCS8
 	items := []est.CredentialItem{
 		est.NewCredentialItem(est.CredentialTypeX509, cert.Raw),
-		est.NewCredentialItem(est.CredentialTypePrivateKey, keyDER),
+		keyItem,
 	}
 	for _, c := range cacerts {
 		ca := est.NewCredentialItem(est.CredentialTypeX509, c.Raw)
