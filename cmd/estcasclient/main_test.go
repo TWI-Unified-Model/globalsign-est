@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -310,10 +311,37 @@ func TestInitiation(t *testing.T) {
 	}
 }
 
+// Algorithm names that this CAS Client does not support: a CSK algorithm that CAAPI defines, a CSK algorithm that is
+// invented for these tests, and a CEK algorithm with X25519.
+const (
+	cskECDSAP384   = "ecdsa-p384-sha384"
+	cskECDSAP521   = "ecdsa-p521-sha512"
+	cekDHKEMX25519 = "DHKEM(X25519, HKDF-SHA256)+HKDF-SHA256+AES-256-GCM"
+)
+
+// cskRefusal and cekRefusal are the descriptions of the status that refuses an initiation: the algorithms that the EST
+// server accepts, and those that the policy allows.
+func cskRefusal(acceptable, allowed []string) string {
+	return fmt.Sprintf("the EST server accepts the CSK algorithms %q; the policy of this CAS Client allows %q", acceptable, allowed)
+}
+
+func cekRefusal(acceptable, allowed []string) string {
+	return fmt.Sprintf("the EST server accepts the CEK algorithms %q; the policy of this CAS Client allows %q", acceptable, allowed)
+}
+
+// jsonArray is the JSON array of the names, as an environment variable of the policy holds it.
+func jsonArray(t *testing.T, names ...string) string {
+	t.Helper()
+	encoded, err := json.Marshal(names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
+}
+
 // An answer of attest-initiate that TACRA does not define, or that the policy does not allow, is an error that names
-// what the EST server answered and what is allowed. The mechanism "renew", the Freshness Kind "present-counter", the
-// CSK algorithm "ecdsa-p384-sha384" and the CEK algorithm with X25519 are invented for these cases: TACRA does not define
-// them.
+// what the EST server answered and what is allowed. The mechanism "renew" and the Freshness Kind "present-counter"
+// are invented for these cases: TACRA does not define them.
 func TestInitiationErrors(t *testing.T) {
 	c := newConduit(nil, defaultPolicy())
 	for _, tt := range []struct {
@@ -339,32 +367,30 @@ func TestInitiationErrors(t *testing.T) {
 		{
 			name: "enroll: the EST server does not accept any of the allowed CSK algorithms",
 			answer: &est.AttestationInitiateResponse{
-				FreshnessKind: est.FreshnessPresentNonce, Mechanism: est.MechanismEnroll, AcceptableCSK: []string{"ecdsa-p384-sha384"},
+				FreshnessKind: est.FreshnessPresentNonce, Mechanism: est.MechanismEnroll, AcceptableCSK: []string{cskECDSAP384},
 			},
 			code:        codes.FailedPrecondition,
-			description: `the EST server accepts the CSK algorithms ["ecdsa-p384-sha384"]; the policy of this CAS Client allows ["ecdsa-p256-sha256"]`,
+			description: cskRefusal([]string{cskECDSAP384}, []string{est.SigECDSAP256SHA256}),
 		},
 		{
 			name:        "enroll: the EST server does not name any CSK algorithm",
 			answer:      &est.AttestationInitiateResponse{FreshnessKind: est.FreshnessPresentNonce, Mechanism: est.MechanismEnroll},
 			code:        codes.FailedPrecondition,
-			description: `the EST server accepts the CSK algorithms []; the policy of this CAS Client allows ["ecdsa-p256-sha256"]`,
+			description: cskRefusal(nil, []string{est.SigECDSAP256SHA256}),
 		},
 		{
 			name: "retrieve: the EST server does not accept any of the allowed CEK algorithms",
 			answer: &est.AttestationInitiateResponse{
-				FreshnessKind: est.FreshnessPresentNonce, Mechanism: est.MechanismRetrieve, AcceptableCEK: []string{"DHKEM(X25519, HKDF-SHA256)+HKDF-SHA256+AES-256-GCM"},
+				FreshnessKind: est.FreshnessPresentNonce, Mechanism: est.MechanismRetrieve, AcceptableCEK: []string{cekDHKEMX25519},
 			},
-			code: codes.FailedPrecondition,
-			description: `the EST server accepts the CEK algorithms ["DHKEM(X25519, HKDF-SHA256)+HKDF-SHA256+AES-256-GCM"]; ` +
-				`the policy of this CAS Client allows ["MLKEM768-P256+HKDF-SHA256+AES-256-GCM" "DHKEM(P-256, HKDF-SHA256)+HKDF-SHA256+AES-256-GCM"]`,
+			code:        codes.FailedPrecondition,
+			description: cekRefusal([]string{cekDHKEMX25519}, []string{est.AcceptableCEKMLKEM768P256, est.AcceptableCEKDHKEMP256}),
 		},
 		{
-			name:   "retrieve: the EST server does not name any CEK algorithm",
-			answer: &est.AttestationInitiateResponse{FreshnessKind: est.FreshnessPresentNonce, Mechanism: est.MechanismRetrieve},
-			code:   codes.FailedPrecondition,
-			description: `the EST server accepts the CEK algorithms []; ` +
-				`the policy of this CAS Client allows ["MLKEM768-P256+HKDF-SHA256+AES-256-GCM" "DHKEM(P-256, HKDF-SHA256)+HKDF-SHA256+AES-256-GCM"]`,
+			name:        "retrieve: the EST server does not name any CEK algorithm",
+			answer:      &est.AttestationInitiateResponse{FreshnessKind: est.FreshnessPresentNonce, Mechanism: est.MechanismRetrieve},
+			code:        codes.FailedPrecondition,
+			description: cekRefusal(nil, []string{est.AcceptableCEKMLKEM768P256, est.AcceptableCEKDHKEMP256}),
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -402,12 +428,10 @@ func TestPolicyOrder(t *testing.T) {
 
 	// A policy that allows MLKEM768-P256 only does not fall back to an algorithm that it does not list.
 	_, err := policy{cekAlgorithms: []cekAlgorithm{hybrid}}.encryptionAlgorithm(both[:1])
-	requireStatus(t, err, codes.FailedPrecondition, `the EST server accepts the CEK algorithms ["DHKEM(P-256, HKDF-SHA256)+HKDF-SHA256+AES-256-GCM"]; `+
-		`the policy of this CAS Client allows ["MLKEM768-P256+HKDF-SHA256+AES-256-GCM"]`)
+	requireStatus(t, err, codes.FailedPrecondition, cekRefusal([]string{est.AcceptableCEKDHKEMP256}, []string{est.AcceptableCEKMLKEM768P256}))
 }
 
-// A list sets the order of preference, and a list that is not set stands for the list of the default policy. The CSK
-// algorithm "ecdsa-p521-sha512" is invented for this test: TACRA does not define it.
+// A list sets the order of preference, and a list that is not set stands for the list of the default policy.
 func TestNewPolicy(t *testing.T) {
 	p, err := newPolicy(nil, nil)
 	if err != nil || !slices.Equal(p.cskAlgorithms, defaultPolicy().cskAlgorithms) || !slices.Equal(p.cekAlgorithms, defaultPolicy().cekAlgorithms) {
@@ -437,8 +461,7 @@ func TestNewPolicy(t *testing.T) {
 		t.Errorf("ECDH P-256 alone: got %v and %v", got, err)
 	}
 	_, err = p.encryptionAlgorithm(both[:1])
-	requireStatus(t, err, codes.FailedPrecondition, `the EST server accepts the CEK algorithms ["MLKEM768-P256+HKDF-SHA256+AES-256-GCM"]; `+
-		`the policy of this CAS Client allows ["DHKEM(P-256, HKDF-SHA256)+HKDF-SHA256+AES-256-GCM"]`)
+	requireStatus(t, err, codes.FailedPrecondition, cekRefusal([]string{est.AcceptableCEKMLKEM768P256}, []string{est.AcceptableCEKDHKEMP256}))
 
 	for _, tt := range []struct {
 		name       string
@@ -458,24 +481,25 @@ func TestNewPolicy(t *testing.T) {
 		},
 		{
 			name:       "a CSK algorithm that this CAS Client does not support",
-			allowedCSK: []string{est.SigECDSAP256SHA256, "ecdsa-p521-sha512"},
-			expect:     `"ecdsa-p521-sha512" is not a CSK algorithm that this CAS Client supports; the supported CSK algorithms are ["ecdsa-p256-sha256"]`,
+			allowedCSK: []string{est.SigECDSAP256SHA256, cskECDSAP521},
+			expect: fmt.Sprintf("%q is not a CSK algorithm that this CAS Client supports; the supported CSK algorithms are %q",
+				cskECDSAP521, []string{est.SigECDSAP256SHA256}),
 		},
 		{
 			name:       "a CSK algorithm in the list of CEK algorithms",
 			allowedCEK: []string{est.SigECDSAP256SHA256},
-			expect: `"ecdsa-p256-sha256" is not a CEK algorithm that this CAS Client supports; ` +
-				`the supported CEK algorithms are ["MLKEM768-P256+HKDF-SHA256+AES-256-GCM" "DHKEM(P-256, HKDF-SHA256)+HKDF-SHA256+AES-256-GCM"]`,
+			expect: fmt.Sprintf("%q is not a CEK algorithm that this CAS Client supports; the supported CEK algorithms are %q",
+				est.SigECDSAP256SHA256, []string{est.AcceptableCEKMLKEM768P256, est.AcceptableCEKDHKEMP256}),
 		},
 		{
 			name:       "a CSK algorithm that is listed twice",
 			allowedCSK: []string{est.SigECDSAP256SHA256, est.SigECDSAP256SHA256},
-			expect:     `the CSK algorithm "ecdsa-p256-sha256" is listed twice`,
+			expect:     fmt.Sprintf("the CSK algorithm %q is listed twice", est.SigECDSAP256SHA256),
 		},
 		{
 			name:       "a CEK algorithm that is listed twice",
 			allowedCEK: []string{est.AcceptableCEKDHKEMP256, est.AcceptableCEKMLKEM768P256, est.AcceptableCEKDHKEMP256},
-			expect:     `the CEK algorithm "DHKEM(P-256, HKDF-SHA256)+HKDF-SHA256+AES-256-GCM" is listed twice`,
+			expect:     fmt.Sprintf("the CEK algorithm %q is listed twice", est.AcceptableCEKDHKEMP256),
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -496,15 +520,15 @@ func TestPolicyFromEnvironment(t *testing.T) {
 		t.Fatalf("without the variables: %v and %v; expected the default policy", p, err)
 	}
 
-	t.Setenv(envAllowedCSK, `["ecdsa-p256-sha256"]`)
-	t.Setenv(envAllowedCEK, `["DHKEM(P-256, HKDF-SHA256)+HKDF-SHA256+AES-256-GCM", "MLKEM768-P256+HKDF-SHA256+AES-256-GCM"]`)
+	t.Setenv(envAllowedCSK, jsonArray(t, est.SigECDSAP256SHA256))
+	t.Setenv(envAllowedCEK, jsonArray(t, est.AcceptableCEKDHKEMP256, est.AcceptableCEKMLKEM768P256))
 	p, err = policyFromEnvironment()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(p.cskAlgorithms) != 1 || p.cskAlgorithms[0].name != est.SigECDSAP256SHA256 ||
 		len(p.cekAlgorithms) != 2 || p.cekAlgorithms[0].name != est.AcceptableCEKDHKEMP256 || p.cekAlgorithms[1].name != est.AcceptableCEKMLKEM768P256 {
-		t.Errorf("the policy of the environment allows %v", p)
+		t.Errorf("the policy that the environment sets allows %v", p)
 	}
 
 	for _, tt := range []struct {
@@ -515,12 +539,12 @@ func TestPolicyFromEnvironment(t *testing.T) {
 	}{
 		{
 			name:         "a value that is not JSON",
-			csk:          "ecdsa-p256-sha256",
+			csk:          est.SigECDSAP256SHA256,
 			expectPrefix: "EST_CLIENT_ALLOWED_CSK is not a JSON array of algorithm names: ",
 		},
 		{
 			name:         "a JSON string in place of an array",
-			cek:          `"MLKEM768-P256+HKDF-SHA256+AES-256-GCM"`,
+			cek:          fmt.Sprintf("%q", est.AcceptableCEKMLKEM768P256),
 			expectPrefix: "EST_CLIENT_ALLOWED_CEK is not a JSON array of algorithm names: ",
 		},
 		{
@@ -535,8 +559,8 @@ func TestPolicyFromEnvironment(t *testing.T) {
 		},
 		{
 			name:         "an algorithm that this CAS Client does not support",
-			csk:          `["ecdsa-p521-sha512"]`,
-			expectPrefix: `EST_CLIENT_ALLOWED_CSK and EST_CLIENT_ALLOWED_CEK: "ecdsa-p521-sha512" is not a CSK algorithm that this CAS Client supports`,
+			csk:          jsonArray(t, cskECDSAP521),
+			expectPrefix: fmt.Sprintf("EST_CLIENT_ALLOWED_CSK and EST_CLIENT_ALLOWED_CEK: %q is not a CSK algorithm that this CAS Client supports", cskECDSAP521),
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

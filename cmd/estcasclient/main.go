@@ -243,8 +243,8 @@ func main() {
 	}
 }
 
-// The variables of the environment that set the policy: each is a JSON array
-// of algorithm names, in the order of preference.
+// The environment variables that set the policy: each is a JSON array of
+// algorithm names, in the order of preference.
 const (
 	envAllowedCSK = "EST_CLIENT_ALLOWED_CSK"
 	envAllowedCEK = "EST_CLIENT_ALLOWED_CEK"
@@ -269,9 +269,9 @@ func policyFromEnvironment() (policy, error) {
 	return p, nil
 }
 
-// allowedList reads a list of algorithm names from a variable of the
-// environment. The list is nil when the variable is not set or is set to the
-// empty string. It is an error when the value is not a JSON array of strings.
+// allowedList reads a list of algorithm names from an environment variable.
+// The list is nil when the variable is not set or is set to the empty string.
+// It is an error when the value is not a JSON array of strings.
 func allowedList(key string) ([]string, error) {
 	value := os.Getenv(key)
 	if value == "" {
