@@ -297,16 +297,13 @@ carries each call to the EST server as `attest-initiate`, `attest-enroll` and
 `attest-retrieve`. It is a conduit: it does not hold any Workload keys, does
 not appraise any Evidence, and does not open any container.
 
-An initiation answers with one CSK algorithm or with one CEK algorithm: the
-first entry of the policy of the CAS Client that the EST server accepts. By
-default the policy allows ECDSA P-256 for the CSK and, for the CEK,
-MLKEM768-P256, the hybrid KEM of the hpke-base container, first and ECDH P-256
-second; `EST_CLIENT_ALLOWED_CSK` and `EST_CLIENT_ALLOWED_CEK` set it. When the
-EST server does not accept any of them, the CAS Client answers the initiation
-with `FailedPrecondition` (9), and names what the EST server accepts and what
-the policy allows. The CAS Client answers with `Unavailable` (14) when the EST
-server names a mechanism that is not supported by TACRA or a Freshness Kind
-that is not defined by TACRA, and when the EST server answers
+An initiation answers with the list of acceptable algorithms, `acceptable_csk`
+or `acceptable_cek`, as the EST server answered it, in the decreasing order of
+preference. The CAS Client does not choose from the list: the Attester
+generates its key for the first algorithm of the list that it supports, and
+its Evidence binds the list. The CAS Client answers with `Unavailable` (14)
+when the EST server names a mechanism that is not supported by TACRA or a
+Freshness Kind that is not defined by TACRA, and when the EST server answers
 `attest-retrieve` without a container.
 
 | Environment | Meaning | Default |
@@ -314,12 +311,6 @@ that is not defined by TACRA, and when the EST server answers
 | `EST_CLIENT_LISTEN` | the address of the CAAPI service | `:9090` |
 | `EST_SERVER` | the host and port of the EST server | `localhost:8443` |
 | `EST_SERVER_CA` | the file of the certificate under which the EST server serves TLS, PEM | none: required |
-| `EST_CLIENT_ALLOWED_CSK` | a JSON array: the CSK algorithms that the policy allows, in the order of preference. Allowed values are `ecdsa-p256-sha256` | `["ecdsa-p256-sha256"]` |
-| `EST_CLIENT_ALLOWED_CEK` | a JSON array: the CEK algorithms that the policy allows, in the order of preference. Allowed values are `MLKEM768-P256+HKDF-SHA256+AES-256-GCM` and `DHKEM(P-256, HKDF-SHA256)+HKDF-SHA256+AES-256-GCM` | `["MLKEM768-P256+HKDF-SHA256+AES-256-GCM", "DHKEM(P-256, HKDF-SHA256)+HKDF-SHA256+AES-256-GCM"]` |
-
-The CAS Client does not start with a list that is empty, with a list that
-names an algorithm twice, or with an algorithm that is not among the allowed
-values.
 
 Its tests run the three calls end to end against the mock backend. The image
 of the repository carries both commands, `estserver` and `estcasclient`.
