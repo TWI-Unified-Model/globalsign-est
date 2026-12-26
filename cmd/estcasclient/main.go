@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/x509"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -21,18 +20,15 @@ import (
 // bindingHash is the hash of the binding value that the request declares.
 const bindingHash = "sha512"
 
-// conduit serves CAAPI over one EST server, with the policy for the CSK
-// algorithms and the CEK algorithms that it allows.
+// conduit serves CAAPI over one EST server.
 type conduit struct {
 	caapiv1.UnimplementedCredentialAcquisitionServiceServer
-	est    *est.Client
-	policy policy
+	est *est.Client
 }
 
-// newConduit serves CAAPI over the EST server of client, with the policy for
-// the CSK algorithms and the CEK algorithms.
-func newConduit(client *est.Client, p policy) *conduit {
-	return &conduit{est: client, policy: p}
+// newConduit serves CAAPI over the EST server of client.
+func newConduit(client *est.Client) *conduit {
+	return &conduit{est: client}
 }
 
 var credentialTypes = map[caapiv1.CredentialType]string{
@@ -118,9 +114,11 @@ func (c *conduit) InitiateRemoteAttestation(ctx context.Context, in *caapiv1.Ini
 
 // initiation is the answer of attest-initiate as CAAPI carries it. Only Enroll
 // and Retrieve mechanisms are supported by TACRA. The answer is an error when
-// it names another mechanism, when it names a Freshness Kind that is not
-// defined by TACRA, or when it does not name any CSK algorithm or CEK
-// algorithm that the policy allows.
+// it names another mechanism, or when it names a Freshness Kind that is not
+// defined by TACRA. The CAS Client carries the list of acceptable algorithms,
+// acceptable_csk or acceptable_cek, as the EST server answered it and does not
+// choose from it: the Attester generates its key for the first algorithm of
+// the list that it supports, and its Evidence binds the list.
 func (c *conduit) initiation(answer *est.AttestationInitiateResponse) (*caapiv1.InitiateCredentialAcquisitionResponse, error) {
 	kind, ok := freshnessKinds[answer.FreshnessKind]
 	if !ok {
@@ -132,19 +130,11 @@ func (c *conduit) initiation(answer *est.AttestationInitiateResponse) (*caapiv1.
 	}
 	switch answer.Mechanism {
 	case est.MechanismEnroll:
-		algorithm, err := c.policy.signingAlgorithm(answer.AcceptableCSK)
-		if err != nil {
-			return nil, err
-		}
 		out.Mode = caapiv1.CredentialAcquisitionMode_ACQUISITION_ENROLL
-		out.SigningAlgorithm = algorithm.Enum()
+		out.Ciphers = answer.AcceptableCSK
 	case est.MechanismRetrieve:
-		algorithm, err := c.policy.encryptionAlgorithm(answer.AcceptableCEK)
-		if err != nil {
-			return nil, err
-		}
 		out.Mode = caapiv1.CredentialAcquisitionMode_ACQUISITION_RETRIEVE
-		out.EncryptionAlgorithm = algorithm.Enum()
+		out.Ciphers = answer.AcceptableCEK
 	default:
 		return nil, status.Errorf(codes.Unavailable, "the EST server answered the mechanism %q; the allowed mechanisms are %s and %s",
 			answer.Mechanism, est.MechanismEnroll, est.MechanismRetrieve)
@@ -227,64 +217,16 @@ func main() {
 	if !pool.AppendCertsFromPEM(anchor) {
 		fail("EST_SERVER_CA: no certificate in %s", anchorPath)
 	}
-	p, err := policyFromEnvironment()
-	if err != nil {
-		fail("%v", err)
-	}
 	ln, err := net.Listen("tcp", listen)
 	if err != nil {
 		fail("listen %s: %v", listen, err)
 	}
 	s := grpc.NewServer()
-	caapiv1.RegisterCredentialAcquisitionServiceServer(s, newConduit(&est.Client{Host: server, ExplicitAnchor: pool}, p))
+	caapiv1.RegisterCredentialAcquisitionServiceServer(s, newConduit(&est.Client{Host: server, ExplicitAnchor: pool}))
 	fmt.Printf("EST Client: CAAPI on %s, EST server %s\n", listen, server)
 	if err := s.Serve(ln); err != nil {
 		fail("EST Client failed: %v", err)
 	}
-}
-
-// The environment variables that set the policy: each is a JSON array of
-// algorithm names, in the order of preference.
-const (
-	envAllowedCSK = "EST_CLIENT_ALLOWED_CSK"
-	envAllowedCEK = "EST_CLIENT_ALLOWED_CEK"
-)
-
-// policyFromEnvironment returns the policy that the environment sets. A
-// variable that is not set, or is set to the empty string, stands for the
-// list of the default policy.
-func policyFromEnvironment() (policy, error) {
-	allowedCSKAlgorithms, err := allowedList(envAllowedCSK)
-	if err != nil {
-		return policy{}, err
-	}
-	allowedCEKAlgorithms, err := allowedList(envAllowedCEK)
-	if err != nil {
-		return policy{}, err
-	}
-	p, err := newPolicy(allowedCSKAlgorithms, allowedCEKAlgorithms)
-	if err != nil {
-		return policy{}, fmt.Errorf("%s and %s: %w", envAllowedCSK, envAllowedCEK, err)
-	}
-	return p, nil
-}
-
-// allowedList reads a list of algorithm names from an environment variable.
-// The list is nil when the variable is not set or is set to the empty string.
-// It is an error when the value is not a JSON array of strings.
-func allowedList(key string) ([]string, error) {
-	value := os.Getenv(key)
-	if value == "" {
-		return nil, nil
-	}
-	var names []string
-	if err := json.Unmarshal([]byte(value), &names); err != nil {
-		return nil, fmt.Errorf("%s is not a JSON array of algorithm names: %w", key, err)
-	}
-	if names == nil {
-		return nil, fmt.Errorf("%s is not a JSON array of algorithm names: it is null", key)
-	}
-	return names, nil
 }
 
 func fail(format string, args ...any) {
