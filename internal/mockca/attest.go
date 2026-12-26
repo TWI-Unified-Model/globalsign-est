@@ -282,9 +282,9 @@ func (ca *AttestedCA) InitiateRemoteAttestation(
 	}
 
 	if mechanism == est.MechanismRetrieve {
-		resp.AcceptableCEK = []string{est.AcceptableCEKMLKEM768P256, est.AcceptableCEKDHKEMP256}
+		resp.AcceptableCEK = acceptableAlgorithms(mechanism)
 	} else {
-		resp.AcceptableCSK = []string{est.SigECDSAP256SHA256}
+		resp.AcceptableCSK = acceptableAlgorithms(mechanism)
 	}
 
 	return resp, nil
@@ -347,15 +347,27 @@ type attestationResults struct {
 	PolicyVersion string
 }
 
+// acceptableAlgorithms is the list of acceptable algorithms that this mock
+// returns at attest-initiate for the mechanism, in the decreasing order of
+// preference. The Evidence binds it.
+func acceptableAlgorithms(mechanism string) []string {
+	if mechanism == est.MechanismRetrieve {
+		return []string{est.AcceptableCEKMLKEM768P256, est.AcceptableCEKDHKEMP256}
+	}
+	return []string{est.SigECDSAP256SHA256}
+}
+
 // verifyEvidence mocks the RATS Verifier. It validates the provider signature,
 // PCR policy, binding to the Freshness from attest-initiate, and the direct-
-// form binding_input digest ({{binding-input}}) covering the Target and the
-// subject (CSR or CEKpub), then returns Attestation Results.
+// form binding_input digest ({{binding-input}}) covering the Target, the
+// subject (CSR or CEKpub) and ciphers, the list of acceptable algorithms that
+// this mock returned for the mechanism, then returns Attestation Results.
 func (ca *AttestedCA) verifyEvidence(
 	target, credentialType, credentialHint, freshnessKind string,
 	handle []byte,
 	evidence []byte,
 	subject []byte,
+	ciphers []string,
 ) (*attestationResults, error) {
 	policy, err := ca.policyFor(target, credentialType)
 	if err != nil {
@@ -468,7 +480,8 @@ func (ca *AttestedCA) verifyEvidence(
 
 	// Evidence-to-Target and Evidence-to-CSR/CEK binding, recomputed here rather
 	// than trusting the request; no server identity.
-	expectedDigest := est.BindingDigest(handle, target, subject)
+	// The digest covers the list of acceptable algorithms that this mock returned.
+	expectedDigest := est.BindingDigest(handle, target, subject, ciphers)
 	if !bytes.Equal(claims.BindingDigest, expectedDigest) {
 		return nil, caError{
 			status: http.StatusBadRequest,
@@ -527,6 +540,7 @@ func (ca *AttestedCA) EnrollCredential(
 
 	if _, err := ca.verifyEvidence(
 		req.Target, req.CredentialType, hintOf(req.CredentialHint), req.FreshnessKind, req.Handle, req.Evidence, req.CSR,
+		acceptableAlgorithms(est.MechanismEnroll),
 	); err != nil {
 		return nil, err
 	}
@@ -713,6 +727,7 @@ func (ca *AttestedCA) RetrieveCredential(
 
 	res, err := ca.verifyEvidence(
 		req.Target, req.CredentialType, hintOf(req.CredentialHint), req.FreshnessKind, req.Handle, req.Evidence, req.CEKPub,
+		acceptableAlgorithms(est.MechanismRetrieve),
 	)
 	if err != nil {
 		return nil, err

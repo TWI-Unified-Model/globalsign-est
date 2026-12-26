@@ -89,7 +89,7 @@ func TestUnreachable(t *testing.T) {
 		t.Errorf("attest-initiate with the RATS Relying Party down: %d %q, want %q", rec.Code, got, want)
 	}
 
-	// An absent-none Enrollment, which needs no attest-initiate: the server reads the Evidence's TSM provider to choose
+	// An absent-none Enrollment, which does not carry a Handle: the server reads the TSM provider of the Evidence to choose
 	// the verifier (verifierFor), so the Evidence is a TSM report with that field and nothing else.
 	evidence, err := cbor.Marshal(map[string]string{"provider": "sev_guest"})
 	if err != nil {
@@ -102,10 +102,22 @@ func TestUnreachable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/.well-known/est/attest-enroll", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/est-attest-enroll+json")
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
+	enroll := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/.well-known/est/attest-enroll", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/est-attest-enroll+json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	// The attest-initiate above failed, so the server does not hold a list of acceptable algorithms for the Target:
+	// it cannot compute the binding value for the Verifier.
+	rec = enroll()
+	if got, expected := rec.Body.String(), "400 an attest-initiate has not returned a list of acceptable algorithms for this Target\n"; rec.Code != http.StatusBadRequest || got != expected {
+		t.Errorf("attest-enroll before an attest-initiate returned a list: %d %q, expected %q", rec.Code, got, expected)
+	}
+	// With a list kept for the Target, the request reaches the Verifier.
+	b.keepCiphers(target, &est.AttestationInitiateResponse{Mechanism: est.MechanismEnroll, AcceptableCSK: []string{est.SigECDSAP256SHA256}})
+	rec = enroll()
 	if got, want := rec.Body.String(), "503 verifier unavailable\n"; rec.Code != http.StatusServiceUnavailable || got != want {
 		t.Errorf("attest-enroll with the verifier down: %d %q, want %q", rec.Code, got, want)
 	}

@@ -274,12 +274,15 @@ func mockPCRs() map[int][]byte {
 // the value the Attester intends to bind, and subject is the CSR DER
 // (enrollment) or CEKpub SubjectPublicKeyInfo DER (retrieval); all are folded
 // into the direct-form binding_input digest of {{binding-input}}.
+// ciphers is the list of acceptable algorithms that attest-initiate returned
+// (acceptable_csk or acceptable_cek); the digest covers it as well.
 func NewMockEvidence(
 	signer crypto.Signer,
 	freshnessKind string,
 	freshnessHandle []byte,
 	target string,
 	subject []byte,
+	ciphers []string,
 ) ([]byte, error) {
 	// The issued-at time is the Attester's clock reading: for absent-timestamp
 	// the one the freshness element encodes, so that the Evidence and the
@@ -293,7 +296,7 @@ func NewMockEvidence(
 		issuedAt = stamped
 	}
 	return NewMockEvidenceAt(
-		signer, freshnessKind, freshnessHandle, target, subject, issuedAt,
+		signer, freshnessKind, freshnessHandle, target, subject, ciphers, issuedAt,
 	)
 }
 
@@ -308,6 +311,7 @@ func NewMockEvidenceAt(
 	freshnessHandle []byte,
 	target string,
 	subject []byte,
+	ciphers []string,
 	issuedAt time.Time,
 ) ([]byte, error) {
 	ecKey, ok := signer.(*ecdsa.PrivateKey)
@@ -369,7 +373,7 @@ func NewMockEvidenceAt(
 		SoftwareName:  &software,
 		PCRs:          mockPCRs(),
 		FreshnessKind: freshnessKind,
-		BindingDigest: BindingDigest(freshnessHandle, target, subject),
+		BindingDigest: BindingDigest(freshnessHandle, target, subject, ciphers),
 	}
 	if freshnessKind == FreshnessPresentNonce ||
 		freshnessKind == FreshnessPresentEpoch ||
@@ -508,15 +512,25 @@ func CEKThumbprint(cekPub []byte) []byte {
 }
 
 // EncodeBindingInput returns the canonical octet string of the mock's binding
-// input: length-prefixed handle, target and subject, where each length is a
+// input: length-prefixed handle, target, subject and ciphers, where each length is a
 // 32-bit big-endian octet count (no server identity; the TACRA backend keeps
 // Section 4.5's own layout). handle is
 // empty for absent-none/absent-timestamp; subject is the CSR DER for
 // enrollment or the CEKpub SubjectPublicKeyInfo DER for retrieval. The length
 // prefixes make the concatenation unambiguous.
-func EncodeBindingInput(handle []byte, target string, subject []byte) []byte {
+// ciphers is the list of acceptable algorithms that attest-initiate returned:
+// for each algorithm on the list, len32(name) || name, where name is the name
+// of the algorithm.
+func EncodeBindingInput(handle []byte, target string, subject []byte, ciphers []string) []byte {
+	var list bytes.Buffer
+	for _, name := range ciphers {
+		var length [4]byte
+		binary.BigEndian.PutUint32(length[:], uint32(len(name)))
+		list.Write(length[:])
+		list.WriteString(name)
+	}
 	var buf bytes.Buffer
-	for _, part := range [][]byte{handle, []byte(target), subject} {
+	for _, part := range [][]byte{handle, []byte(target), subject, list.Bytes()} {
 		var length [4]byte
 		binary.BigEndian.PutUint32(length[:], uint32(len(part)))
 		buf.Write(length[:])
@@ -528,8 +542,8 @@ func EncodeBindingInput(handle []byte, target string, subject []byte) []byte {
 // BindingDigest returns the SHA-512 digest of EncodeBindingInput, matching the
 // direct platform form for a 64-octet report-data field (e.g. AMD SEV-SNP
 // REPORT_DATA or Intel TDX REPORTDATA).
-func BindingDigest(handle []byte, target string, subject []byte) []byte {
-	sum := sha512.Sum512(EncodeBindingInput(handle, target, subject))
+func BindingDigest(handle []byte, target string, subject []byte, ciphers []string) []byte {
+	sum := sha512.Sum512(EncodeBindingInput(handle, target, subject, ciphers))
 	return sum[:]
 }
 

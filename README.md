@@ -234,6 +234,14 @@ it is configured with.
 - `wire_log` (optional, at the top level): a file where every attest-*
   exchange is written as it crossed the wire, one JSON object per line.
 
+In `passport` this server computes the binding value for the Verifier. The
+binding covers the list of acceptable algorithms, so the server keeps, for
+each Target, the list that the latest attest-initiate returned. In `passport`
+it answers attest-enroll and attest-retrieve with 400 for a Target for which
+it does not hold a list. In either model it answers attest-initiate with 502
+when the RATS Relying Party does not return `acceptable_csk` for `enroll` or
+`acceptable_cek` for `retrieve`.
+
 The configuration is decoded strictly: an unknown member, or the mock
 backend's `mock_ca` and `attest` sections beside `tacra`, is an error at
 start. The backend's tests (`internal/tacra`) cover the wire syntax, the

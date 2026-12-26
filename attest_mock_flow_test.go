@@ -63,6 +63,9 @@ type mockFlow struct {
 	client   *est.Client
 	provider *ecdsa.PrivateKey
 	issuer   *x509.Certificate
+	// ciphers is the list of acceptable algorithms that the latest
+	// attest-initiate returned; the mock Evidence binds it
+	ciphers []string
 }
 
 // flowCEKPub is CEKpub as the request carries it for a P-256 CEK: the DER SubjectPublicKeyInfo.
@@ -175,6 +178,10 @@ func (f *mockFlow) handleWithHint(t *testing.T, target, credentialType, credenti
 	if resp.FreshnessKind != kind {
 		t.Fatalf("attest-initiate for %s: freshness kind %q, want %q", target, resp.FreshnessKind, kind)
 	}
+	f.ciphers = resp.AcceptableCSK
+	if resp.Mechanism == est.MechanismRetrieve {
+		f.ciphers = resp.AcceptableCEK
+	}
 	switch kind {
 	case est.FreshnessPresentNonce, est.FreshnessPresentEpoch:
 		if len(resp.Handle) == 0 {
@@ -191,7 +198,7 @@ func (f *mockFlow) handleWithHint(t *testing.T, target, credentialType, credenti
 
 func (f *mockFlow) evidence(t *testing.T, kind string, handle []byte, target string, subject []byte) []byte {
 	t.Helper()
-	evidence, err := est.NewMockEvidence(f.provider, kind, handle, target, subject)
+	evidence, err := est.NewMockEvidence(f.provider, kind, handle, target, subject, f.ciphers)
 	if err != nil {
 		t.Fatalf("failed to create mock Evidence: %v", err)
 	}
@@ -274,6 +281,7 @@ func requireRefusal(t *testing.T, err error, reason string) {
 // TestMockFlowEnroll: for every Freshness Kind, Evidence bound to another CSR
 // or to another Target is refused, and the honest enrollment yields a
 // certificate for the CSR's subject from the mock CA.
+// Evidence bound to another list of acceptable algorithms is refused as well.
 func TestMockFlowEnroll(t *testing.T) {
 	f := newMockFlow(t)
 	for _, kind := range flowKinds {
@@ -287,6 +295,17 @@ func TestMockFlowEnroll(t *testing.T) {
 
 			handle = f.handle(t, target, est.CredentialTypeX509, kind)
 			_, err = f.enroll(kind, handle, csr, f.evidence(t, kind, handle, flowOtherTarget, csr))
+			requireRefusal(t, err, "not bound")
+
+			// Evidence bound to the list without its first algorithm: a conduit
+			// that removed the algorithm on the way to the Attester leaves such a
+			// list.
+			handle = f.handle(t, target, est.CredentialTypeX509, kind)
+			changed, err := est.NewMockEvidence(f.provider, kind, handle, target, csr, f.ciphers[1:])
+			if err != nil {
+				t.Fatalf("failed to create mock Evidence: %v", err)
+			}
+			_, err = f.enroll(kind, handle, csr, changed)
 			requireRefusal(t, err, "not bound")
 
 			handle = f.handle(t, target, est.CredentialTypeX509, kind)
@@ -309,6 +328,8 @@ func TestMockFlowEnroll(t *testing.T) {
 // for, opens under no other key, and releases the Credential Type the request
 // named. A container anyone else sealed to the same CEK opens too: the
 // profile carries no origin authentication, its accepted risk.
+// Evidence bound to the list of acceptable algorithms without its most
+// preferred algorithm is refused.
 func TestMockFlowRetrieve(t *testing.T) {
 	f := newMockFlow(t)
 	for _, kind := range flowKinds {
@@ -320,6 +341,14 @@ func TestMockFlowRetrieve(t *testing.T) {
 			}
 			cekPub := flowCEKPub(t, cek)
 			handle := f.handle(t, target, est.CredentialTypeAPIKey, kind)
+			downgraded, err := est.NewMockEvidence(f.provider, kind, handle, target, cekPub, f.ciphers[1:])
+			if err != nil {
+				t.Fatalf("failed to create mock Evidence: %v", err)
+			}
+			_, err = f.retrieve(kind, handle, cekPub, downgraded)
+			requireRefusal(t, err, "not bound")
+
+			handle = f.handle(t, target, est.CredentialTypeAPIKey, kind)
 			sealed, err := f.retrieve(kind, handle, cekPub, f.evidence(t, kind, handle, target, cekPub))
 			if err != nil {
 				t.Fatalf("retrieval: %v", err)
@@ -616,7 +645,7 @@ func TestMockFlowAbsentTimestamp(t *testing.T) {
 	csr := flowCSR(t, flowWorkloadCN)
 
 	then := time.Now().Add(-flowStaleBy)
-	stale, err := est.NewMockEvidenceAt(f.provider, kind, est.TimestampElement(then), target, csr, then)
+	stale, err := est.NewMockEvidenceAt(f.provider, kind, est.TimestampElement(then), target, csr, f.ciphers, then)
 	if err != nil {
 		t.Fatalf("failed to create stale Evidence: %v", err)
 	}
@@ -631,7 +660,7 @@ func TestMockFlowAbsentTimestamp(t *testing.T) {
 	_, err = f.enroll(kind, nil, csr, evidence)
 	requireRefusal(t, err, "no handle with absent-timestamp")
 
-	if _, err := est.NewMockEvidence(f.provider, kind, nil, target, csr); err == nil {
+	if _, err := est.NewMockEvidence(f.provider, kind, nil, target, csr, f.ciphers); err == nil {
 		t.Fatal("mock Evidence of absent-timestamp made without a timestamp element")
 	}
 }
