@@ -118,7 +118,8 @@ func TestEnrollThroughCAAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	evidence, err := est.NewMockEvidence(provider, est.FreshnessPresentNonce, initiated.GetFreshnessHandle(), enrollTarget, csr)
+	// The Evidence binds the list of acceptable algorithms that the response carries.
+	evidence, err := est.NewMockEvidence(provider, est.FreshnessPresentNonce, initiated.GetFreshnessHandle(), enrollTarget, csr, initiated.GetCiphers())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +177,8 @@ func TestRetrieveThroughCAAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	evidence, err := est.NewMockEvidence(provider, est.FreshnessPresentNonce, initiated.GetFreshnessHandle(), retrieveTarget, cekPub)
+	// The Evidence binds the list of acceptable algorithms that the response carries.
+	evidence, err := est.NewMockEvidence(provider, est.FreshnessPresentNonce, initiated.GetFreshnessHandle(), retrieveTarget, cekPub, initiated.GetCiphers())
 	if err != nil {
 		t.Fatal(err)
 	}

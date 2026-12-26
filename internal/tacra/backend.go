@@ -95,6 +95,9 @@ type Backend struct {
 	// present-epoch Handle is the epoch, which every Target of the deployment shares, so it keeps a session per Target
 	// and Credential Type that asked
 	sessions map[string][]session
+	// the list of acceptable algorithms that the latest attest-initiate returned for a Target, by Target: the binding
+	// covers it, and in Passport this server computes the binding value for the Verifier
+	ciphers map[string][]string
 }
 
 // client is TLS 1.3 to a server certified by caPath, presenting this server's client certificate when one is
@@ -121,7 +124,8 @@ func (c *Config) client(caPath string) (*http.Client, error) {
 
 // New builds the backend from its configuration.
 func New(cfg Config) (*Backend, error) {
-	b := &Backend{cfg: cfg, relyingParties: map[string]*http.Client{}, verifiers: map[string]*http.Client{}, sessions: map[string][]session{}}
+	b := &Backend{cfg: cfg, relyingParties: map[string]*http.Client{}, verifiers: map[string]*http.Client{}, sessions: map[string][]session{},
+		ciphers: map[string][]string{}}
 	var err error
 	for name, v := range cfg.Verifiers {
 		if v.URL == "" || v.Provider == "" {
@@ -292,6 +296,7 @@ func (b *Backend) InitiateRemoteAttestation(ctx context.Context, target, credent
 	if err != nil {
 		return nil, fail(http.StatusBadGateway, "RATS Relying Party %s: %v", name, err)
 	}
+	b.keepCiphers(target, resp)
 	if len(resp.Handle) > 0 {
 		b.remember(hex.EncodeToString(resp.Handle), session{target: target, credentialType: credentialType, hint: credentialHint,
 			relyingParty: name, kind: g.FreshnessKind, expires: time.Now().Add(time.Duration(g.ExpiresIn) * time.Second)})
@@ -304,6 +309,8 @@ func (b *Backend) InitiateRemoteAttestation(ctx context.Context, target, credent
 // and no others. An answer that breaks the rule
 // of the Handle (present-nonce and present-epoch carry one, the absent-* kinds none) is refused, so that the server
 // sends no response the CDDL does not define.
+// An answer that does not carry the list of acceptable algorithms for its mode is refused in the same way: the CDDL
+// requires at least one algorithm on the list, and the binding covers the list.
 func initiation(g gatewayInitiation, acceptableEvidence []string) (*est.AttestationInitiateResponse, error) {
 	handle, err := base64.RawURLEncoding.DecodeString(g.Handle)
 	if err != nil {
@@ -329,13 +336,43 @@ func initiation(g gatewayInitiation, acceptableEvidence []string) (*est.Attestat
 	}
 	switch g.Mode {
 	case est.MechanismEnroll:
+		if len(g.AcceptableCSK) == 0 {
+			return nil, fmt.Errorf("%s without acceptable_csk", g.Mode)
+		}
 		resp.AcceptableCSK = g.AcceptableCSK
 	case est.MechanismRetrieve:
+		if len(g.AcceptableCEK) == 0 {
+			return nil, fmt.Errorf("%s without acceptable_cek", g.Mode)
+		}
 		resp.AcceptableCEK = g.AcceptableCEK
 	default:
 		return nil, fmt.Errorf("unknown mode %q", g.Mode)
 	}
 	return resp, nil
+}
+
+// keepCiphers keeps, for the Target, the list of acceptable algorithms that an attest-initiate response carries. It
+// replaces a list that the server already keeps for the Target.
+func (b *Backend) keepCiphers(target string, resp *est.AttestationInitiateResponse) {
+	list := resp.AcceptableCSK
+	if resp.Mechanism == est.MechanismRetrieve {
+		list = resp.AcceptableCEK
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ciphers[target] = slices.Clone(list)
+}
+
+// keptCiphers is the list of acceptable algorithms that the latest attest-initiate returned for the Target. When the
+// RATS Relying Party recomputes over another list, the binding values differ and the exchange fails.
+func (b *Backend) keptCiphers(target string) ([]string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	list, ok := b.ciphers[target]
+	if !ok {
+		return nil, fail(http.StatusBadRequest, "an attest-initiate has not returned a list of acceptable algorithms for this Target")
+	}
+	return list, nil
 }
 
 // remember keeps the session of an attest-initiate under its Handle, in place of an earlier one for the same Target,
@@ -436,7 +473,7 @@ func (b *Backend) verifierFor(relyingPartyName string, relyingParty RelyingParty
 }
 
 // verify obtains Attestation Results from the named verifier: a challenge-response session whose nonce is the
-// binding value, computed with the RATS Relying Party's identifier, and the Evidence. It does not appraise the result; the RATS Relying Party does.
+// binding value, and the Evidence. It does not appraise the result; the RATS Relying Party does.
 func (b *Backend) verify(ctx context.Context, verifier string, evidence []byte, profile string, nonce []byte) (string, error) {
 	base, vc := strings.TrimRight(b.cfg.Verifiers[verifier].URL, "/"), b.verifiers[verifier]
 	q := url.Values{"nonce": {base64.URLEncoding.EncodeToString(nonce)}}
@@ -530,7 +567,11 @@ func (b *Backend) forward(ctx context.Context, mode, kind, target, credentialTyp
 		if err != nil {
 			return "", RelyingParty{}, secondLeg{}, err
 		}
-		nonce := bindingValue(handle, target, subject)
+		ciphers, err := b.keptCiphers(target)
+		if err != nil {
+			return "", RelyingParty{}, secondLeg{}, err
+		}
+		nonce := bindingValue(handle, target, subject, ciphers)
 		if leg.EAR, err = b.verify(ctx, v, evidence, p, nonce); err != nil {
 			return "", RelyingParty{}, secondLeg{}, err
 		}
