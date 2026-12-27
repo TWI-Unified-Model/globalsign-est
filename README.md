@@ -308,7 +308,7 @@ not appraise any Evidence, and does not open any container.
 An initiation answers with the list of acceptable algorithms, `acceptable_csk`
 or `acceptable_cek`, as the EST server answered it, in the decreasing order of
 preference. The CAS Client does not choose from the list: the Attester
-generates its key for the first algorithm of the list that it supports, and
+generates its key for the first algorithm on the list that it supports, and
 its Evidence binds the list. The CAS Client answers with `Unavailable` (14)
 when the EST server names a mechanism that is not supported by TACRA or a
 Freshness Kind that is not defined by TACRA, and when the EST server answers

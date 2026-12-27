@@ -117,7 +117,7 @@ func (c *conduit) InitiateRemoteAttestation(ctx context.Context, in *caapiv1.Ini
 // it names another mechanism, or when it names a Freshness Kind that is not
 // defined by TACRA. The CAS Client carries the list of acceptable algorithms,
 // acceptable_csk or acceptable_cek, as the EST server answered it and does not
-// choose from it: the Attester generates its key for the first algorithm of
+// choose from it: the Attester generates its key for the first algorithm on
 // the list that it supports, and its Evidence binds the list.
 func (c *conduit) initiation(answer *est.AttestationInitiateResponse) (*caapiv1.InitiateCredentialAcquisitionResponse, error) {
 	kind, ok := freshnessKinds[answer.FreshnessKind]
